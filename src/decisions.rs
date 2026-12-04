@@ -5,7 +5,7 @@
 //! caller should do next: which fields to mutate, which side-effect helpers
 //! to invoke, and what to return from the event handler.
 
-use zellij_tile::prelude::InputMode;
+use zellij_tile::prelude::{ClientInfo, InputMode};
 
 use crate::role::Role;
 use crate::tooltip_layout::is_tooltip_hidden_mode;
@@ -216,9 +216,42 @@ pub fn decide_mode_update(
     }
 }
 
+/// Decide whether a HUD/Tooltip instance should close itself based on the
+/// currently connected clients reported by `Event::ListClients`.
+///
+/// When a client detaches or disconnects while in a non-base mode, Zellij
+/// removes that client's plugin instances without firing `BeforeClose`, leaving
+/// the pinned floating HUD/Tooltip panes orphaned in the session. Any remaining
+/// or newly attached client spawns a passive clone (`own_client_id !=
+/// spawned_for_client`) of those panes. If `spawned_for_client` is no longer in
+/// the connected client list, the owner is gone and the pane should close
+/// itself.
+///
+/// Only passive clones evaluate this check, and an empty client list is treated
+/// defensively as inconclusive so transient host states cannot close a live
+/// HUD/Tooltip.
+pub fn should_close_orphaned_pane(
+    role: Role,
+    own_client_id: u16,
+    spawned_for_client: u16,
+    clients: &[ClientInfo],
+) -> bool {
+    if !matches!(role, Role::Hud | Role::Tooltip) {
+        return false;
+    }
+    if own_client_id == spawned_for_client {
+        return false;
+    }
+    if clients.is_empty() {
+        return false;
+    }
+    !clients.iter().any(|client| client.client_id == spawned_for_client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zellij_tile::prelude::PaneId;
 
     // ---- HUD ----
 
@@ -514,5 +547,51 @@ mod tests {
         let d = mu(Role::Daemon, InputMode::Pane, InputMode::Normal,
                    InputMode::Pane, true, true, false, false, false);
         assert!(d.should_render);
+    }
+
+    // -----------------------------------------------------------------------
+    // should_close_orphaned_pane
+    // -----------------------------------------------------------------------
+
+    fn client_info(client_id: u16, is_current: bool) -> ClientInfo {
+        ClientInfo::new(client_id, PaneId::Terminal(1), String::new(), is_current)
+    }
+
+    #[test]
+    fn orphan_check_closes_passive_hud_when_spawner_is_disconnected() {
+        let clients = vec![client_info(2, true)];
+        assert!(should_close_orphaned_pane(Role::Hud, 2, 1, &clients));
+    }
+
+    #[test]
+    fn orphan_check_closes_passive_tooltip_when_spawner_is_disconnected() {
+        let clients = vec![client_info(2, true), client_info(3, false)];
+        assert!(should_close_orphaned_pane(Role::Tooltip, 2, 1, &clients));
+    }
+
+    #[test]
+    fn orphan_check_keeps_passive_pane_while_spawner_is_still_connected() {
+        let clients = vec![client_info(1, false), client_info(2, true)];
+        assert!(!should_close_orphaned_pane(Role::Hud, 2, 1, &clients));
+        assert!(!should_close_orphaned_pane(Role::Tooltip, 2, 1, &clients));
+    }
+
+    #[test]
+    fn orphan_check_skips_active_clone() {
+        let clients = vec![client_info(2, false)];
+        assert!(!should_close_orphaned_pane(Role::Hud, 1, 1, &clients));
+        assert!(!should_close_orphaned_pane(Role::Tooltip, 1, 1, &clients));
+    }
+
+    #[test]
+    fn orphan_check_skips_daemon() {
+        let clients = vec![client_info(2, true)];
+        assert!(!should_close_orphaned_pane(Role::Daemon, 2, 1, &clients));
+    }
+
+    #[test]
+    fn orphan_check_ignores_empty_client_list() {
+        assert!(!should_close_orphaned_pane(Role::Hud, 2, 1, &[]));
+        assert!(!should_close_orphaned_pane(Role::Tooltip, 2, 1, &[]));
     }
 }

@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use zellij_hud::{action_types, config, keybinds};
 use zellij_hud::commands::{shell_escape, CMD_CONTEXT_USER, CommandOutput};
 use zellij_hud::input_mode::mode_from_str;
-use zellij_hud::decisions::{decide_mode_sync, decide_mode_update};
+use zellij_hud::decisions::{
+    decide_mode_sync, decide_mode_update, should_close_orphaned_pane,
+};
 use zellij_hud::pipe::{
     parse_client_prefixed, parse_close_payload, parse_cmd_update_payload, parse_mode_sync_payload,
 };
@@ -28,6 +30,8 @@ pub(crate) const CONFIG_IS_TOOLTIP: &str = "is_tooltip";
 pub(crate) const CONFIG_SPAWNED_FOR_CLIENT: &str = "spawned_for_client";
 /// Config key for the per-spawn sequence number used to filter stale close pipes.
 pub(crate) const CONFIG_SPAWN_SEQ: &str = "spawn_seq";
+/// Interval in seconds between orphan checks on passive HUD/Tooltip clones.
+const ORPHAN_CHECK_INTERVAL_SECS: f64 = 1.0;
 
 /// On-demand floating status bar and keybinding tooltip for zellij.
 ///
@@ -218,15 +222,28 @@ impl State {
         match self.role {
             Role::Hud => {
                 pipe_message_to_plugin(MessageToPlugin::new("request_mode_sync"));
+                self.check_owner_if_passive();
             }
             Role::Tooltip => {
                 pipe_message_to_plugin(MessageToPlugin::new("request_mode_sync"));
+                self.check_owner_if_passive();
             }
             Role::Daemon => {
                 // Start running command widgets now that permission is granted.
                 // Results are stored and forwarded to HUD via pipe/config.
                 self.run_all_command_widgets();
             }
+        }
+    }
+
+    /// Query connected clients on passive HUD/Tooltip clones so panes left
+    /// behind by a detached/disconnected client can close themselves.
+    fn check_owner_if_passive(&self) {
+        if matches!(self.role, Role::Hud | Role::Tooltip)
+            && self.has_permission
+            && self.own_client_id != self.spawned_for_client
+        {
+            list_clients();
         }
     }
 
@@ -465,6 +482,7 @@ impl ZellijPlugin for State {
                     EventType::TabUpdate,
                     EventType::Timer,
                     EventType::PermissionRequestResult,
+                    EventType::ListClients,
                 ]);
 
                 // Initial timer for deferred init fallback.
@@ -630,12 +648,16 @@ impl ZellijPlugin for State {
                     self.run_deferred_init();
                 }
                 match self.role {
-                    Role::Hud => {
-                        // HUD no longer runs commands (Daemon handles them).
-                        // No recurring timer needed; updates arrive via pipe.
+                    Role::Hud | Role::Tooltip => {
+                        // Passive clones periodically verify their spawning
+                        // client is still connected so panes orphaned by a
+                        // mid-session detach/disconnect close promptly.
+                        if self.own_client_id != self.spawned_for_client {
+                            set_timeout(ORPHAN_CHECK_INTERVAL_SECS);
+                            self.check_owner_if_passive();
+                        }
                         false
                     }
-                    Role::Tooltip => false,
                     Role::Daemon => {
                         set_timeout(1.0);
                         if self.has_permission {
@@ -651,6 +673,17 @@ impl ZellijPlugin for State {
                         false
                     }
                 }
+            }
+            Event::ListClients(clients) => {
+                if should_close_orphaned_pane(
+                    self.role,
+                    self.own_client_id,
+                    self.spawned_for_client,
+                    &clients,
+                ) {
+                    close_self();
+                }
+                false
             }
             _ => false,
         }
