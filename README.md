@@ -65,6 +65,7 @@ On first load, zellij will prompt you to grant the following permissions:
 | ChangeApplicationState | Manage floating panes (spawn, close, resize, move across tabs) |
 | MessageAndLaunchOtherPlugins | Spawn HUD and Tooltip pane instances |
 | RunCommands | Execute command widgets (`date`, `free`, `git branch`, etc.) |
+| InterceptInput | Optional — requested only when `close_on_outside_click "true"` is enabled, to return to base mode on mouse clicks outside HUD/Tooltip |
 
 ## Configuration
 
@@ -75,6 +76,7 @@ plugins {
     zellij-hud location="https://github.com/drop-stones/zellij-hud/releases/latest/download/zellij-hud.wasm" {
         style "powerline"          // "simple" (default) | "minimal" | "powerline" | "bubble" | "custom"
         theme "catppuccin-mocha"   // "system" (default) | "tokyonight" | "catppuccin-mocha" | "nord" | "gruvbox-dark"
+        close_on_outside_click "false" // set "true" to return to base mode when clicking outside HUD/Tooltip
     }
 }
 

@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use zellij_hud::{action_types, config, keybinds};
 use zellij_hud::commands::{shell_escape, CMD_CONTEXT_USER, CommandOutput};
 use zellij_hud::input_mode::mode_from_str;
-use zellij_hud::decisions::{decide_mode_sync, decide_mode_update};
+use zellij_hud::decisions::{
+    decide_mode_sync, decide_mode_update, mouse_click_press_position,
+    should_dismiss_on_outside_click,
+};
 use zellij_hud::pipe::{
     parse_client_prefixed, parse_close_payload, parse_cmd_update_payload, parse_mode_sync_payload,
 };
@@ -129,6 +132,22 @@ impl Default for State {
 }
 
 impl State {
+    /// Permissions requested by all roles. All roles share the same WASM URL
+    /// and permission cache entry, so every role must request the exact same
+    /// set to avoid overwriting cached permissions.
+    fn required_permissions(&self) -> Vec<PermissionType> {
+        let mut perms = vec![
+            PermissionType::ReadApplicationState,
+            PermissionType::ChangeApplicationState,
+            PermissionType::MessageAndLaunchOtherPlugins,
+            PermissionType::RunCommands,
+        ];
+        if self.hud_config.close_on_outside_click {
+            perms.push(PermissionType::InterceptInput);
+        }
+        perms
+    }
+
     /// Resolve the base mode from ModeInfo or config override.
     fn resolve_base_mode(&self) -> InputMode {
         self.mode_info
@@ -450,16 +469,7 @@ impl ZellijPlugin for State {
 
                 set_selectable(false);
 
-                // Request the same 4 permissions as Daemon. All roles share the
-                // same WASM URL, so they share a single permission cache entry.
-                // Requesting different sets causes cache overwrites that drop
-                // RunCommands, forcing repeated permission dialogs.
-                request_permission(&[
-                    PermissionType::ReadApplicationState,
-                    PermissionType::ChangeApplicationState,
-                    PermissionType::MessageAndLaunchOtherPlugins,
-                    PermissionType::RunCommands,
-                ]);
+                request_permission(&self.required_permissions());
                 subscribe(&[
                     EventType::ModeUpdate,
                     EventType::TabUpdate,
@@ -484,19 +494,18 @@ impl ZellijPlugin for State {
                 self.hud_config = HudConfig::from_config(&configuration);
                 self.plugin_config = configuration;
 
-                request_permission(&[
-                    PermissionType::ReadApplicationState,
-                    PermissionType::ChangeApplicationState,
-                    PermissionType::MessageAndLaunchOtherPlugins,
-                    PermissionType::RunCommands,
-                ]);
-                subscribe(&[
+                request_permission(&self.required_permissions());
+                let mut events = vec![
                     EventType::ModeUpdate,
                     EventType::TabUpdate,
                     EventType::Timer,
                     EventType::PermissionRequestResult,
                     EventType::RunCommandResult,
-                ]);
+                ];
+                if self.hud_config.close_on_outside_click {
+                    events.push(EventType::UserAction);
+                }
+                subscribe(&events);
                 // Deferred init fallback (Timer doesn't require permission).
                 set_timeout(0.1);
             }
@@ -651,6 +660,31 @@ impl ZellijPlugin for State {
                         false
                     }
                 }
+            }
+            Event::UserAction(action, client_id, _terminal_id, _cli_client_id) => {
+                if self.has_permission {
+                    let base = self.resolve_base_mode();
+                    let hud_rect = self.hud_is_open.then(|| self.hud_rect());
+                    let tooltip_rect = if self.tooltip_is_open {
+                        self.tooltip_rect_for_mode(self.mode)
+                    } else {
+                        None
+                    };
+                    if should_dismiss_on_outside_click(
+                        self.role,
+                        self.hud_config.close_on_outside_click,
+                        self.own_client_id,
+                        client_id,
+                        self.mode,
+                        base,
+                        hud_rect,
+                        tooltip_rect,
+                        mouse_click_press_position(&action),
+                    ) {
+                        switch_to_input_mode(&base);
+                    }
+                }
+                false
             }
             _ => false,
         }

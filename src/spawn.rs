@@ -1,6 +1,7 @@
 use zellij_tile::prelude::*;
 
-use zellij_hud::tooltip_layout::tooltip_size;
+use zellij_hud::decisions::PaneRect;
+use zellij_hud::tooltip_layout::{tooltip_position_size, tooltip_size};
 use crate::{State, CONFIG_IS_HUD, CONFIG_IS_TOOLTIP, CONFIG_SPAWNED_FOR_CLIENT, CONFIG_SPAWN_SEQ};
 
 impl State {
@@ -107,20 +108,45 @@ impl State {
     }
 
     pub(crate) fn hud_coordinates(&self) -> FloatingPaneCoordinates {
-        let (rows, cols) = self.display_area();
-
-        let height = 1;
-        let y = rows.saturating_sub(height);
+        let rect = self.hud_rect();
 
         FloatingPaneCoordinates::new(
-            Some("0".to_string()),
-            Some(format!("{}", y)),
-            Some(format!("{}", cols)),
-            Some(format!("{}", height)),
+            Some(format!("{}", rect.x)),
+            Some(format!("{}", rect.y)),
+            Some(format!("{}", rect.width)),
+            Some(format!("{}", rect.height)),
             Some(true),
             Some(true),
         )
         .unwrap_or_default()
+    }
+
+    /// Screen rectangle occupied by the HUD bar in 0-based coordinates.
+    pub(crate) fn hud_rect(&self) -> PaneRect {
+        let (rows, cols) = self.display_area();
+        let height = 1;
+        let y = rows.saturating_sub(height);
+        PaneRect::new(0, y, cols, height)
+    }
+
+    /// Screen rectangle occupied by the Tooltip pane for `active_mode`, or
+    /// `None` if no tooltip is rendered for that mode.
+    pub(crate) fn tooltip_rect_for_mode(&self, active_mode: InputMode) -> Option<PaneRect> {
+        let mode_info = self.mode_info.as_ref()?;
+        let (tt_rows, tt_cols) = tooltip_size(mode_info, active_mode, self.hud_config.tooltip_border);
+        if tt_rows == 0 || tt_cols == 0 {
+            return None;
+        }
+        let (area_rows, area_cols) = self.display_area();
+        let (x, y, width, height) = tooltip_position_size(
+            tt_rows,
+            tt_cols,
+            area_rows,
+            area_cols,
+            self.enable_status_bar,
+            &self.hud_config.tooltip_position,
+        );
+        Some(PaneRect::new(x, y, width, height))
     }
 
     fn tooltip_coordinates(
@@ -129,27 +155,14 @@ impl State {
         tt_cols: usize,
     ) -> FloatingPaneCoordinates {
         let (rows, cols) = self.display_area();
-        let position = &self.hud_config.tooltip_position;
-
-        let hud_height = if self.enable_status_bar { 1 } else { 0 };
-        let width = tt_cols.min(cols);
-        let height = tt_rows.min(rows.saturating_sub(hud_height));
-
-        let (x, y) = match position.as_str() {
-            "bottom-left" => {
-                (0, rows.saturating_sub(hud_height + height))
-            }
-            "top-right" => {
-                (cols.saturating_sub(width), 0)
-            }
-            "top-left" => {
-                (0, 0)
-            }
-            // "bottom-right" (default)
-            _ => {
-                (cols.saturating_sub(width), rows.saturating_sub(hud_height + height))
-            }
-        };
+        let (x, y, width, height) = tooltip_position_size(
+            tt_rows,
+            tt_cols,
+            rows,
+            cols,
+            self.enable_status_bar,
+            &self.hud_config.tooltip_position,
+        );
 
         // Always borderless: border is drawn manually inside render_tooltip().
         FloatingPaneCoordinates::new(

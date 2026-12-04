@@ -5,6 +5,8 @@
 //! caller should do next: which fields to mutate, which side-effect helpers
 //! to invoke, and what to return from the event handler.
 
+use zellij_tile::prelude::actions::Action;
+use zellij_tile::prelude::plugin_api::action::ProtobufMouseEventPayload;
 use zellij_tile::prelude::InputMode;
 
 use crate::role::Role;
@@ -216,9 +218,115 @@ pub fn decide_mode_update(
     }
 }
 
+/// Axis-aligned rectangle in 0-based screen coordinates (`x` = column, `y` = row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl PaneRect {
+    pub const fn new(x: usize, y: usize, width: usize, height: usize) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Returns `true` when `(col, row)` falls inside this rectangle.
+    pub fn contains(&self, col: usize, row: usize) -> bool {
+        self.width > 0
+            && self.height > 0
+            && col >= self.x
+            && col < self.x.saturating_add(self.width)
+            && row >= self.y
+            && row < self.y.saturating_add(self.height)
+    }
+}
+
+/// Screen click position extracted from a mouse button press (`col`, `row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClickPosition {
+    pub col: usize,
+    pub row: usize,
+}
+
+/// Extract `(col, row)` from an `Action::MouseEvent` when it represents an
+/// actual mouse button press (left, right, or middle) at a non-negative screen
+/// position. Hover, drag, button release, scroll wheel, and non-mouse actions
+/// return `None`.
+///
+/// Uses `MouseEventPayload::try_from` because `zellij-tile`'s prelude does not
+/// re-export `MouseEventType` directly (`0 == Press`, `1 == Release`,
+/// `2 == Motion`).
+pub fn mouse_click_press_position(action: &Action) -> Option<ClickPosition> {
+    let Action::MouseEvent { event } = action else {
+        return None;
+    };
+    let payload = ProtobufMouseEventPayload::try_from(*event).ok()?;
+    const PROTO_PRESS: u32 = 0;
+    if payload.event_type != PROTO_PRESS || !(payload.left || payload.right || payload.middle) {
+        return None;
+    }
+    if payload.line < 0 || payload.column < 0 {
+        return None;
+    }
+    Some(ClickPosition {
+        col: payload.column as usize,
+        row: payload.line as usize,
+    })
+}
+
+/// Decide whether the Daemon should return the client to `base_mode` after
+/// receiving `Event::UserAction`.
+///
+/// Returns `true` only when:
+/// - `close_on_outside_click` is enabled
+/// - this instance is the Daemon for the acting client (`action_client_id ==
+///   own_client_id`) and the client is currently in a non-base mode with at
+///   least one HUD/Tooltip pane open
+/// - `click` is a mouse button press whose coordinates are outside both the
+///   open HUD rectangle and the open Tooltip rectangle.
+#[allow(clippy::too_many_arguments)]
+pub fn should_dismiss_on_outside_click(
+    role: Role,
+    close_on_outside_click: bool,
+    own_client_id: u16,
+    action_client_id: u16,
+    current_mode: InputMode,
+    base_mode: InputMode,
+    hud_rect: Option<PaneRect>,
+    tooltip_rect: Option<PaneRect>,
+    click: Option<ClickPosition>,
+) -> bool {
+    if role != Role::Daemon || !close_on_outside_click {
+        return false;
+    }
+    if action_client_id != own_client_id || current_mode == base_mode {
+        return false;
+    }
+    if hud_rect.is_none() && tooltip_rect.is_none() {
+        return false;
+    }
+    let Some(pos) = click else {
+        return false;
+    };
+
+    let inside_hud = hud_rect.is_some_and(|rect| rect.contains(pos.col, pos.row));
+    let inside_tooltip = tooltip_rect.is_some_and(|rect| rect.contains(pos.col, pos.row));
+    !inside_hud && !inside_tooltip
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zellij_tile::prelude::plugin_api::action::{
+        OptionalPayload, ProtobufAction, ProtobufActionName,
+    };
 
     // ---- HUD ----
 
@@ -514,5 +622,222 @@ mod tests {
         let d = mu(Role::Daemon, InputMode::Pane, InputMode::Normal,
                    InputMode::Pane, true, true, false, false, false);
         assert!(d.should_render);
+    }
+
+    // -----------------------------------------------------------------------
+    // should_dismiss_on_outside_click
+    // -----------------------------------------------------------------------
+
+    fn mouse_action(
+        event_type: u32,
+        left: bool,
+        right: bool,
+        middle: bool,
+        wheel_up: bool,
+        wheel_down: bool,
+        col: i64,
+        row: i64,
+    ) -> Action {
+        let proto = ProtobufAction {
+            name: ProtobufActionName::MouseEvent as i32,
+            optional_payload: Some(OptionalPayload::MouseEventPayload(
+                ProtobufMouseEventPayload {
+                event_type,
+                left,
+                right,
+                middle,
+                wheel_up,
+                wheel_down,
+                shift: false,
+                alt: false,
+                ctrl: false,
+                line: row,
+                column: col,
+                },
+            )),
+        };
+        Action::try_from(proto).expect("valid mouse action")
+    }
+
+    fn left_click(col: usize, row: usize) -> Option<ClickPosition> {
+        let action = mouse_action(0, true, false, false, false, false, col as i64, row as i64);
+        mouse_click_press_position(&action)
+    }
+
+    #[test]
+    fn outside_click_dismisses_when_click_is_outside_hud_and_tooltip() {
+        let hud = Some(PaneRect::new(0, 23, 80, 1));
+        let tooltip = Some(PaneRect::new(50, 10, 30, 13));
+        assert!(should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            tooltip,
+            left_click(10, 5),
+        ));
+    }
+
+    #[test]
+    fn outside_click_ignores_clicks_inside_hud_or_tooltip() {
+        let hud = Some(PaneRect::new(0, 23, 80, 1));
+        let tooltip = Some(PaneRect::new(50, 10, 30, 13));
+        // Inside HUD bar.
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            tooltip,
+            left_click(0, 23),
+        ));
+        // Inside Tooltip box (top-left and bottom-right corners).
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            tooltip,
+            left_click(50, 10),
+        ));
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            tooltip,
+            left_click(79, 22),
+        ));
+    }
+
+    #[test]
+    fn outside_click_respects_disabled_flag_role_and_client_id() {
+        let hud = Some(PaneRect::new(0, 23, 80, 1));
+        let click = left_click(5, 5);
+        // Feature disabled.
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            false,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            None,
+            click,
+        ));
+        // Non-daemon roles never trigger mode switch.
+        assert!(!should_dismiss_on_outside_click(
+            Role::Hud,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            None,
+            click,
+        ));
+        // Click belongs to another client.
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            2,
+            InputMode::Pane,
+            InputMode::Normal,
+            hud,
+            None,
+            click,
+        ));
+    }
+
+    #[test]
+    fn outside_click_ignores_base_mode_and_when_nothing_is_open() {
+        let click = left_click(5, 5);
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Normal,
+            InputMode::Normal,
+            Some(PaneRect::new(0, 23, 80, 1)),
+            None,
+            click,
+        ));
+        assert!(!should_dismiss_on_outside_click(
+            Role::Daemon,
+            true,
+            1,
+            1,
+            InputMode::Pane,
+            InputMode::Normal,
+            None,
+            None,
+            click,
+        ));
+    }
+
+    #[test]
+    fn outside_click_ignores_non_click_mouse_and_non_mouse_actions() {
+        let hud = Some(PaneRect::new(0, 23, 80, 1));
+        let non_clicks = [
+            mouse_action(1, true, false, false, false, false, 5, 5), // release
+            mouse_action(2, true, false, false, false, false, 5, 5), // drag/motion
+            mouse_action(2, false, false, false, false, false, 5, 5), // hover
+            mouse_action(0, false, false, false, true, false, 5, 5), // wheel up
+            mouse_action(0, false, false, false, false, true, 5, 5), // wheel down
+            Action::FocusNextPane,
+        ];
+        for action in &non_clicks {
+            assert!(
+                !should_dismiss_on_outside_click(
+                    Role::Daemon,
+                    true,
+                    1,
+                    1,
+                    InputMode::Pane,
+                    InputMode::Normal,
+                    hud,
+                    None,
+                    mouse_click_press_position(action),
+                ),
+                "expected no dismiss for {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn outside_click_handles_right_and_middle_clicks() {
+        let hud = Some(PaneRect::new(0, 23, 80, 1));
+        for action in [
+            mouse_action(0, false, true, false, false, false, 5, 5),
+            mouse_action(0, false, false, true, false, false, 5, 5),
+        ] {
+            assert!(should_dismiss_on_outside_click(
+                Role::Daemon,
+                true,
+                1,
+                1,
+                InputMode::Pane,
+                InputMode::Normal,
+                hud,
+                None,
+                mouse_click_press_position(&action),
+            ));
+        }
     }
 }
