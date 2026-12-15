@@ -73,12 +73,12 @@ pub(crate) struct State {
     /// Per-command timer counters for interval tracking.
     pub(crate) command_timers: HashMap<String, u32>,
     /// This instance's client ID (from get_plugin_ids).
-    pub(crate) own_client_id: u16,
+    pub(crate) own_client_id: ClientId,
     /// The client ID that spawned this HUD/Tooltip instance.
     /// Set from plugin config at load time. For Daemon: same as own_client_id.
     /// Only the clone whose own_client_id == spawned_for_client follows tab changes
     /// and resizes, preventing multiple clones from fighting.
-    pub(crate) spawned_for_client: u16,
+    pub(crate) spawned_for_client: ClientId,
     /// Whether run_deferred_init() has already executed (prevents double-execution).
     pub(crate) init_done: bool,
     /// Set when mode changes; render() clears the pane and resizes before drawing.

@@ -314,18 +314,7 @@ mod tests {
             mode,
             base_mode: Some(base),
             keybinds,
-            style: Style::default(),
-            capabilities: PluginCapabilities::default(),
-            session_name: None,
-            editor: None,
-            shell: None,
-            web_clients_allowed: None,
-            web_sharing: None,
-            currently_marking_pane_group: None,
-            is_web_client: None,
-            web_server_ip: None,
-            web_server_port: None,
-            web_server_capability: None,
+            ..Default::default()
         }
     }
 
