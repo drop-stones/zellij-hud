@@ -176,6 +176,7 @@ impl HudConfig {
             (InputMode::EnterSearch, "magenta".to_string()),
             (InputMode::RenameTab, "yellow".to_string()),
             (InputMode::RenamePane, "yellow".to_string()),
+            (InputMode::RenameSession, "yellow".to_string()),
             (InputMode::Session, "cyan".to_string()),
             (InputMode::Move, "orange".to_string()),
             (InputMode::Prompt, "green".to_string()),
@@ -218,6 +219,7 @@ impl HudConfig {
                 (InputMode::EnterSearch, "󰍉 SEARCH".to_string()),
                 (InputMode::RenameTab, "󰏫 RENAME TAB".to_string()),
                 (InputMode::RenamePane, "󰏫 RENAME PANE".to_string()),
+                (InputMode::RenameSession, "󰏫 RENAME SESSION".to_string()),
                 (InputMode::Session, "󱂬 SESSION".to_string()),
                 (InputMode::Prompt, "󰘥 PROMPT".to_string()),
                 (InputMode::Tmux, "󰰣 TMUX".to_string()),
@@ -293,6 +295,7 @@ impl HudConfig {
             ("mode_accent_search", InputMode::Search),
             ("mode_accent_rename_tab", InputMode::RenameTab),
             ("mode_accent_rename_pane", InputMode::RenamePane),
+            ("mode_accent_rename_session", InputMode::RenameSession),
             ("mode_accent_enter_search", InputMode::EnterSearch),
             ("mode_accent_tmux", InputMode::Tmux),
             ("mode_accent_prompt", InputMode::Prompt),
@@ -374,6 +377,7 @@ impl HudConfig {
             ("mode_content_enter_search", "mode_enter_search", InputMode::EnterSearch),
             ("mode_content_rename_tab", "mode_rename_tab", InputMode::RenameTab),
             ("mode_content_rename_pane", "mode_rename_pane", InputMode::RenamePane),
+            ("mode_content_rename_session", "mode_rename_session", InputMode::RenameSession),
             ("mode_content_session", "mode_session", InputMode::Session),
             ("mode_content_prompt", "mode_prompt", InputMode::Prompt),
             ("mode_content_tmux", "mode_tmux", InputMode::Tmux),
@@ -768,6 +772,33 @@ mod tests {
         assert_eq!(h.palette.blue, "#012345");
         // Other palette fields are untouched.
         assert_eq!(h.palette.bg, "#1a1b26");
+    }
+
+    #[test]
+    fn every_mode_has_default_accent_and_content() {
+        // A new upstream InputMode must get defaults, or the mode widget
+        // would render empty and "accent" would resolve to nothing.
+        let h = HudConfig::from_config(&BTreeMap::new());
+        for mode in crate::input_mode::all_input_modes() {
+            assert!(h.mode_accent.contains_key(&mode), "accent for {mode:?}");
+            assert!(h.mode_content.contains_key(&mode), "content for {mode:?}");
+        }
+    }
+
+    #[test]
+    fn rename_session_keys_override_defaults() {
+        let h = HudConfig::from_config(&cfg([
+            ("mode_accent_rename_session", "red"),
+            ("mode_content_rename_session", "RS"),
+        ]));
+        assert_eq!(
+            h.mode_accent.get(&InputMode::RenameSession).map(String::as_str),
+            Some("red"),
+        );
+        assert_eq!(
+            h.mode_content.get(&InputMode::RenameSession).map(String::as_str),
+            Some("RS"),
+        );
     }
 
     #[test]

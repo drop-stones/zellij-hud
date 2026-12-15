@@ -30,6 +30,7 @@ pub struct ModeActions {
 const TEXT_INPUT_MODES: &[InputMode] = &[
     InputMode::RenameTab,
     InputMode::RenamePane,
+    InputMode::RenameSession,
     InputMode::EnterSearch,
 ];
 

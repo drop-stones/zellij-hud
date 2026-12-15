@@ -18,13 +18,16 @@ pub const FRAME_COLS: usize = 2;
 
 /// Modes where the tooltip should not be shown (base mode + text input modes).
 ///
-/// Text input modes (RenamePane, RenameTab, EnterSearch) are excluded because
+/// Text input modes (RenamePane, RenameTab, RenameSession, EnterSearch) are excluded because
 /// the keybinding hints would obscure the user's typing target.
 pub fn is_tooltip_hidden_mode(mode: InputMode, base_mode: InputMode) -> bool {
     mode == base_mode
         || matches!(
             mode,
-            InputMode::RenamePane | InputMode::RenameTab | InputMode::EnterSearch
+            InputMode::RenamePane
+                | InputMode::RenameTab
+                | InputMode::RenameSession
+                | InputMode::EnterSearch
         )
 }
 
@@ -258,6 +261,7 @@ mod tests {
         for text_mode in [
             InputMode::RenamePane,
             InputMode::RenameTab,
+            InputMode::RenameSession,
             InputMode::EnterSearch,
         ] {
             assert!(

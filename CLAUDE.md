@@ -148,6 +148,7 @@ mode_accent_search "magenta"
 mode_accent_enter_search "magenta"
 mode_accent_rename_tab "yellow"
 mode_accent_rename_pane "yellow"
+mode_accent_rename_session "yellow"
 mode_accent_session "cyan"
 mode_accent_move "orange"
 mode_accent_prompt "green"
@@ -186,6 +187,7 @@ mode_content_search "󰍉 SEARCH"
 mode_content_enter_search "󰍉 SEARCH"
 mode_content_rename_tab "󰏫 RENAME TAB"
 mode_content_rename_pane "󰏫 RENAME PANE"
+mode_content_rename_session "󰏫 RENAME SESSION"
 mode_content_session "󱂬 SESSION"
 mode_content_prompt "󰘥 PROMPT"
 mode_content_tmux "󰰣 TMUX"
@@ -337,15 +339,15 @@ tooltip_border "true"
 | Global | 4 (theme, style, enable_status_bar, enable_tooltip) |
 | Layout | 4 (format_left, format_center, format_right, bar_bg) |
 | Palette | 12 |
-| Mode accent | 14 |
-| mode widget | 18 (3 style + 1 format + 14 content) |
+| Mode accent | 15 |
+| mode widget | 19 (3 style + 1 format + 15 content) |
 | session | 4 (3 style + 1 format) |
 | tabs | 47 (6 style + 5 format/indicator + 4 separator + 32 sub-placeholder style/format) |
 | cwd | 4 (3 style + 1 format) |
 | command (per NAME) | 6 |
 | text (per NAME) | 5 |
 | tooltip | 10 |
-| **Total** | **~117 + 6-11/user-defined widget** |
+| **Total** | **~119 + 6-11/user-defined widget** |
 
 ### Base mode detection
 

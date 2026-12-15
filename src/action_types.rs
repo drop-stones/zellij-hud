@@ -192,6 +192,7 @@ impl ActionType {
         match self {
             ActionType::SwitchToMode(m) if *m == InputMode::RenamePane => "+rename-pane".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::RenameTab => "+rename-tab".into(),
+            ActionType::SwitchToMode(m) if *m == InputMode::RenameSession => "+rename-session".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::EnterSearch => "+search".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::Locked => "+locked".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::Normal => "+normal".into(),
