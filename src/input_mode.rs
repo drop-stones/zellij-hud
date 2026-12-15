@@ -25,6 +25,28 @@ pub fn mode_from_str(s: &str) -> Option<InputMode> {
     }
 }
 
+/// Every InputMode variant, for tests that must cover all modes. The
+/// trailing match is for exhaustiveness only: a new upstream InputMode
+/// fails to compile here until it is appended to the list.
+#[cfg(test)]
+pub(crate) fn all_input_modes() -> Vec<InputMode> {
+    let modes = vec![
+        InputMode::Locked, InputMode::Normal, InputMode::Pane, InputMode::Tab,
+        InputMode::Resize, InputMode::Move, InputMode::Scroll, InputMode::Search,
+        InputMode::EnterSearch, InputMode::Session, InputMode::RenameTab,
+        InputMode::RenamePane, InputMode::Tmux, InputMode::Prompt,
+        InputMode::RenameSession,
+    ];
+    let _exhaustive = |m: InputMode| match m {
+        InputMode::Locked | InputMode::Normal | InputMode::Pane | InputMode::Tab
+        | InputMode::Resize | InputMode::Move | InputMode::Scroll | InputMode::Search
+        | InputMode::EnterSearch | InputMode::Session | InputMode::RenameTab
+        | InputMode::RenamePane | InputMode::Tmux | InputMode::Prompt
+        | InputMode::RenameSession => (),
+    };
+    modes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
