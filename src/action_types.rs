@@ -111,6 +111,7 @@ impl ActionType {
                 InputMode::RenamePane => 11,
                 InputMode::Tmux => 12,
                 InputMode::Prompt => 13,
+                InputMode::RenameSession => 14,
             },
 
             // Navigation (20–39)
@@ -279,7 +280,7 @@ impl ActionType {
                 InputMode::Scroll => "󰠶",
                 InputMode::Session => "󱂬",
                 InputMode::Search | InputMode::EnterSearch => "󰍉",
-                InputMode::RenameTab | InputMode::RenamePane => "󰏫",
+                InputMode::RenameTab | InputMode::RenamePane | InputMode::RenameSession => "󰏫",
                 InputMode::Tmux => "󰰣",
                 InputMode::Prompt => "󰘥",
             },
@@ -534,12 +535,14 @@ mod tests {
             InputMode::Resize, InputMode::Move, InputMode::Scroll, InputMode::Search,
             InputMode::EnterSearch, InputMode::Session, InputMode::RenameTab,
             InputMode::RenamePane, InputMode::Tmux, InputMode::Prompt,
+            InputMode::RenameSession,
         ];
         let _exhaustive = |m: InputMode| match m {
             InputMode::Locked | InputMode::Normal | InputMode::Pane | InputMode::Tab
             | InputMode::Resize | InputMode::Move | InputMode::Scroll | InputMode::Search
             | InputMode::EnterSearch | InputMode::Session | InputMode::RenameTab
-            | InputMode::RenamePane | InputMode::Tmux | InputMode::Prompt => (),
+            | InputMode::RenamePane | InputMode::Tmux | InputMode::Prompt
+            | InputMode::RenameSession => (),
         };
         modes
     }

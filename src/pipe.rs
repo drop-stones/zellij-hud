@@ -4,7 +4,7 @@
 //! using string payloads. These pure parsers live here so the bin-side handlers
 //! stay focused on side effects.
 
-use zellij_tile::prelude::InputMode;
+use zellij_tile::prelude::{ClientId, InputMode};
 
 use crate::input_mode::mode_from_str;
 
@@ -16,9 +16,9 @@ use crate::input_mode::mode_from_str;
 ///
 /// Returns `None` if the payload is malformed (missing colon, non-numeric
 /// fields, or out-of-range integers).
-pub fn parse_close_payload(payload: &str) -> Option<(u16, u32)> {
+pub fn parse_close_payload(payload: &str) -> Option<(ClientId, u32)> {
     let (cid_str, seq_str) = payload.split_once(':')?;
-    let cid: u16 = cid_str.parse().ok()?;
+    let cid: ClientId = cid_str.parse().ok()?;
     let seq: u32 = seq_str.parse().ok()?;
     Some((cid, seq))
 }
@@ -27,9 +27,9 @@ pub fn parse_close_payload(payload: &str) -> Option<(u16, u32)> {
 /// messages (mode_info_sync, cwd_update). Returns the parsed client_id and a
 /// borrowed slice of the remainder, leaving payload-specific parsing to the
 /// caller (e.g. JSON for mode_info_sync, raw path for cwd_update).
-pub fn parse_client_prefixed(payload: &str) -> Option<(u16, &str)> {
+pub fn parse_client_prefixed(payload: &str) -> Option<(ClientId, &str)> {
     let (id_str, rest) = payload.split_once(':')?;
-    let cid: u16 = id_str.parse().ok()?;
+    let cid: ClientId = id_str.parse().ok()?;
     Some((cid, rest))
 }
 
@@ -37,7 +37,7 @@ pub fn parse_client_prefixed(payload: &str) -> Option<(u16, &str)> {
 /// `InputMode` Debug name (e.g. `"Normal"`, `"Pane"`).
 ///
 /// Returns `None` if the envelope is malformed or the mode name is unknown.
-pub fn parse_mode_sync_payload(payload: &str) -> Option<(u16, InputMode)> {
+pub fn parse_mode_sync_payload(payload: &str) -> Option<(ClientId, InputMode)> {
     let (cid, mode_str) = parse_client_prefixed(payload)?;
     let mode = mode_from_str(mode_str)?;
     Some((cid, mode))
@@ -47,12 +47,12 @@ pub fn parse_mode_sync_payload(payload: &str) -> Option<(u16, InputMode)> {
 ///
 /// `value` is everything after the second `:`, so colons inside the command
 /// output are preserved (`splitn(3, ':')`).
-pub fn parse_cmd_update_payload(payload: &str) -> Option<(u16, &str, &str)> {
+pub fn parse_cmd_update_payload(payload: &str) -> Option<(ClientId, &str, &str)> {
     let mut parts = payload.splitn(3, ':');
     let cid_str = parts.next()?;
     let name = parts.next()?;
     let value = parts.next()?;
-    let cid: u16 = cid_str.parse().ok()?;
+    let cid: ClientId = cid_str.parse().ok()?;
     Some((cid, name, value))
 }
 
@@ -66,8 +66,8 @@ mod tests {
         assert_eq!(parse_close_payload("12:34"), Some((12, 34)));
         // Boundary values for the chosen integer types.
         assert_eq!(
-            parse_close_payload(&format!("{}:{}", u16::MAX, u32::MAX)),
-            Some((u16::MAX, u32::MAX)),
+            parse_close_payload(&format!("{}:{}", ClientId::MAX, u32::MAX)),
+            Some((ClientId::MAX, u32::MAX)),
         );
     }
 
@@ -88,8 +88,8 @@ mod tests {
 
     #[test]
     fn parse_close_payload_rejects_out_of_range_integers() {
-        // u16 client_id overflows past 65535.
-        assert_eq!(parse_close_payload("65536:0"), None);
+        // ClientId (u32) overflows past 2^32 - 1.
+        assert_eq!(parse_close_payload("4294967296:0"), None);
         // u32 seq overflows past 2^32 - 1.
         assert_eq!(
             parse_close_payload(&format!("0:{}", u64::from(u32::MAX) + 1)),
@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(parse_client_prefixed(""), None);
         assert_eq!(parse_client_prefixed("noseparator"), None);
         assert_eq!(parse_client_prefixed("abc:rest"), None);
-        assert_eq!(parse_client_prefixed("65536:rest"), None); // > u16::MAX
+        assert_eq!(parse_client_prefixed("4294967296:rest"), None); // > ClientId::MAX
         assert_eq!(parse_client_prefixed(":rest"), None);
     }
 
@@ -195,6 +195,6 @@ mod tests {
     #[test]
     fn parse_cmd_update_payload_rejects_non_numeric_client_id() {
         assert_eq!(parse_cmd_update_payload("abc:foo:bar"), None);
-        assert_eq!(parse_cmd_update_payload("65536:foo:bar"), None);
+        assert_eq!(parse_cmd_update_payload("4294967296:foo:bar"), None);
     }
 }

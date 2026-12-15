@@ -20,7 +20,7 @@ zellij plugin -- file:~/repos/zellij/zellij-hud/target/wasm32-wasip1/release/zel
 
 ## Architecture: Daemon + HUD + Tooltip
 
-Single WASM binary (`zellij-tile = "0.44.0"`), three roles distinguished by `Role` enum:
+Single WASM binary (`zellij-tile = "0.46.0"`), three roles distinguished by `Role` enum:
 
 ### Source files
 
