@@ -35,7 +35,7 @@ Hidden in your base mode (zero footprint), appears as floating panes when you sw
 
 ## Requirements
 
-- Zellij 0.44.0+
+- Zellij 0.46.0+
 - [Nerd Fonts](https://www.nerdfonts.com/) (for icons)
 
 ## Installation
