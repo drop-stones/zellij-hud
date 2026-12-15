@@ -18,11 +18,34 @@ pub fn mode_from_str(s: &str) -> Option<InputMode> {
         "EnterSearch" => Some(InputMode::EnterSearch),
         "RenameTab" => Some(InputMode::RenameTab),
         "RenamePane" => Some(InputMode::RenamePane),
+        "RenameSession" => Some(InputMode::RenameSession),
         "Session" => Some(InputMode::Session),
         "Prompt" => Some(InputMode::Prompt),
         "Tmux" => Some(InputMode::Tmux),
         _ => None,
     }
+}
+
+/// Every InputMode variant, for tests that must cover all modes. The
+/// trailing match is for exhaustiveness only: a new upstream InputMode
+/// fails to compile here until it is appended to the list.
+#[cfg(test)]
+pub(crate) fn all_input_modes() -> Vec<InputMode> {
+    let modes = vec![
+        InputMode::Locked, InputMode::Normal, InputMode::Pane, InputMode::Tab,
+        InputMode::Resize, InputMode::Move, InputMode::Scroll, InputMode::Search,
+        InputMode::EnterSearch, InputMode::Session, InputMode::RenameTab,
+        InputMode::RenamePane, InputMode::Tmux, InputMode::Prompt,
+        InputMode::RenameSession,
+    ];
+    let _exhaustive = |m: InputMode| match m {
+        InputMode::Locked | InputMode::Normal | InputMode::Pane | InputMode::Tab
+        | InputMode::Resize | InputMode::Move | InputMode::Scroll | InputMode::Search
+        | InputMode::EnterSearch | InputMode::Session | InputMode::RenameTab
+        | InputMode::RenamePane | InputMode::Tmux | InputMode::Prompt
+        | InputMode::RenameSession => (),
+    };
+    modes
 }
 
 #[cfg(test)]
@@ -43,6 +66,7 @@ mod tests {
             ("EnterSearch", InputMode::EnterSearch),
             ("RenameTab", InputMode::RenameTab),
             ("RenamePane", InputMode::RenamePane),
+            ("RenameSession", InputMode::RenameSession),
             ("Session", InputMode::Session),
             ("Prompt", InputMode::Prompt),
             ("Tmux", InputMode::Tmux),
@@ -57,22 +81,7 @@ mod tests {
         // `mode_from_str` is the inverse of `format!("{mode:?}")`, which is
         // what zellij exposes in config files. Pin that contract so renaming
         // an InputMode variant upstream surfaces here.
-        for mode in [
-            InputMode::Normal,
-            InputMode::Locked,
-            InputMode::Pane,
-            InputMode::Tab,
-            InputMode::Resize,
-            InputMode::Move,
-            InputMode::Scroll,
-            InputMode::Search,
-            InputMode::EnterSearch,
-            InputMode::RenameTab,
-            InputMode::RenamePane,
-            InputMode::Session,
-            InputMode::Prompt,
-            InputMode::Tmux,
-        ] {
+        for mode in all_input_modes() {
             let dbg = format!("{:?}", mode);
             assert_eq!(mode_from_str(&dbg), Some(mode), "round-trip for {dbg}");
         }

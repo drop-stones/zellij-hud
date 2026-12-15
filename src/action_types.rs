@@ -192,6 +192,7 @@ impl ActionType {
         match self {
             ActionType::SwitchToMode(m) if *m == InputMode::RenamePane => "+rename-pane".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::RenameTab => "+rename-tab".into(),
+            ActionType::SwitchToMode(m) if *m == InputMode::RenameSession => "+rename-session".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::EnterSearch => "+search".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::Locked => "+locked".into(),
             ActionType::SwitchToMode(m) if *m == InputMode::Normal => "+normal".into(),
@@ -523,29 +524,9 @@ fn plugin_display_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_mode::all_input_modes;
     use std::collections::HashMap;
     use zellij_tile::prelude::actions::{Action, SearchDirection, SearchOption};
-
-    /// Every InputMode variant. The trailing match is for exhaustiveness only:
-    /// adding a new InputMode without appending it to the list will fail to
-    /// compile here.
-    fn all_input_modes() -> Vec<InputMode> {
-        let modes = vec![
-            InputMode::Locked, InputMode::Normal, InputMode::Pane, InputMode::Tab,
-            InputMode::Resize, InputMode::Move, InputMode::Scroll, InputMode::Search,
-            InputMode::EnterSearch, InputMode::Session, InputMode::RenameTab,
-            InputMode::RenamePane, InputMode::Tmux, InputMode::Prompt,
-            InputMode::RenameSession,
-        ];
-        let _exhaustive = |m: InputMode| match m {
-            InputMode::Locked | InputMode::Normal | InputMode::Pane | InputMode::Tab
-            | InputMode::Resize | InputMode::Move | InputMode::Scroll | InputMode::Search
-            | InputMode::EnterSearch | InputMode::Session | InputMode::RenameTab
-            | InputMode::RenamePane | InputMode::Tmux | InputMode::Prompt
-            | InputMode::RenameSession => (),
-        };
-        modes
-    }
 
     /// Every ActionType variant (one of each "shape").  The trailing match is
     /// for exhaustiveness: a new variant added to the enum without being

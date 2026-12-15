@@ -289,12 +289,13 @@ mod tests {
 
     #[test]
     fn tooltip_hidden_mode_skips_render_even_on_change() {
-        // RenamePane / RenameTab / EnterSearch: keybinding hints would
+        // RenamePane / RenameTab / RenameSession / EnterSearch: keybinding hints would
         // obscure typing target. Daemon will close us shortly, so skip
         // render to avoid an old-dimension flash.
         for hidden in [
             InputMode::RenamePane,
             InputMode::RenameTab,
+            InputMode::RenameSession,
             InputMode::EnterSearch,
         ] {
             let d = decide_mode_sync(true, false, InputMode::Pane, hidden, InputMode::Normal);

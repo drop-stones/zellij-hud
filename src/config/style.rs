@@ -192,6 +192,7 @@ impl StyleDefaults {
                     ("enter_search", "\u{f0349} search"),
                     ("rename_tab",   "\u{f03eb} rename tab"),
                     ("rename_pane",  "\u{f03eb} rename pane"),
+                    ("rename_session", "\u{f03eb} rename session"),
                     ("session",      "\u{f10ac} session"),
                     ("prompt",       "\u{f0625} prompt"),
                     ("tmux",         "\u{f0c23} tmux"),
