@@ -1,5 +1,5 @@
 {
-  description = "zellij-hud: on-demand floating status bar and which-key plugin for zellij";
+  description = "zellij-hud: on-demand status bar and which-key plugin for zellij";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
