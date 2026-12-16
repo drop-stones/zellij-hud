@@ -1,6 +1,6 @@
+mod daemon;
 mod flatten;
 pub(crate) mod render;
-mod spawn;
 mod tooltip;
 
 use zellij_tile::prelude::*;
@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use zellij_hud::{action_types, config, keybinds};
-use zellij_hud::commands::{shell_escape, CMD_CONTEXT_USER, CommandOutput};
-use zellij_hud::decisions::{daemon_action, popup_action, DaemonAction, PopupAction};
+use zellij_hud::commands::CommandOutput;
+use zellij_hud::decisions::{popup_action, PopupAction};
 use zellij_hud::input_mode::mode_from_str;
 use zellij_hud::pipe::{parse_client_prefixed, parse_cmd_update_payload};
 use zellij_hud::role::Role;
-use zellij_hud::tabs::{active_tab_id, tab_vanished, tabs_changed_visibly};
+use zellij_hud::tabs::tabs_changed_visibly;
 use zellij_hud::text::visible_len;
 use zellij_hud::keybinds::{get_actions_for_mode, ModeActions};
 use zellij_hud::tooltip_layout::tooltip_popup_size;
@@ -125,75 +125,6 @@ impl State {
             .unwrap_or(InputMode::Normal)
     }
 
-    /// Update cwd from the currently focused terminal pane.
-    fn update_cwd_from_focused_pane(&mut self) {
-        if let Ok((_tab_idx, pane_id)) = get_focused_pane_info() {
-            if let PaneId::Terminal(_) = pane_id {
-                if let Ok(new_cwd) = get_pane_cwd(pane_id) {
-                    self.cwd = new_cwd;
-                }
-            }
-        }
-    }
-
-    /// Run all user-defined command widgets immediately.
-    fn run_all_command_widgets(&self) {
-        for (name, widget) in &self.hud_config.command_widgets {
-            self.run_command_widget(name, &widget.command);
-        }
-    }
-
-    /// Tick per-command interval counters. Run commands whose interval has elapsed.
-    fn tick_command_widgets(&mut self) {
-        let names_and_cmds: Vec<(String, String, u32)> = self
-            .hud_config
-            .command_widgets
-            .iter()
-            .filter(|(_, w)| w.interval > 0)
-            .map(|(name, w)| (name.clone(), w.command.clone(), w.interval))
-            .collect();
-
-        for (name, command, interval) in names_and_cmds {
-            let counter = self.command_timers.entry(name.clone()).or_insert(0);
-            *counter += 1;
-            if *counter >= interval {
-                *counter = 0;
-                self.run_command_widget(&name, &command);
-            }
-        }
-    }
-
-    /// Execute a user-defined command widget's shell command in the focused pane's cwd.
-    fn run_command_widget(&self, name: &str, command: &str) {
-        let mut ctx = BTreeMap::new();
-        ctx.insert(CMD_CONTEXT_USER.to_string(), name.to_string());
-        let cwd = self.cwd.to_string_lossy();
-        let full_cmd = if cwd.is_empty() {
-            command.to_string()
-        } else {
-            format!("cd {} && {}", shell_escape(&cwd), command)
-        };
-        run_command(&["sh", "-c", &full_cmd], ctx);
-    }
-
-    /// One-time setup after permission is granted.
-    ///
-    /// Called from PermissionRequestResult(Granted) or the first ModeUpdate
-    /// after it. Guarded by `init_done`.
-    fn run_deferred_init(&mut self) {
-        if self.init_done {
-            return;
-        }
-        self.init_done = true;
-        if self.role == Role::Daemon {
-            // Only matters when loaded as a pane (e.g. `zellij plugin`);
-            // a `load_plugins` background instance has no pane to hide.
-            hide_self();
-            // Results are cached and forwarded to the HUD via config/pipe.
-            self.run_all_command_widgets();
-        }
-    }
-
     /// Apply the system theme from ModeInfo styling (first time only).
     fn apply_system_theme_once(&mut self) {
         if !self.hud_config.use_system_theme {
@@ -203,36 +134,6 @@ impl State {
             self.hud_config.apply_system_theme(&mi.style.colors, &self.plugin_config);
             self.hud_config.use_system_theme = false;
         }
-    }
-
-    /// Daemon: open or forget the popups according to the current mode.
-    fn sync_popups(&mut self) {
-        let ready = self.has_permission && self.mode_info.is_some();
-        match daemon_action(self.mode, self.resolve_base_mode(), self.popups_open, ready) {
-            DaemonAction::Open => self.open_popups(),
-            DaemonAction::MarkClosed => self.popups_open = false,
-            DaemonAction::Nothing => {}
-        }
-    }
-
-    /// Send a single command widget result to HUD popups via pipe.
-    fn broadcast_cmd_update(&self, name: &str, stdout: &str) {
-        pipe_message_to_plugin(
-            MessageToPlugin::new("cmd_update")
-                .with_payload(format!("{}:{}:{}", self.own_client_id, name, stdout)),
-        );
-    }
-
-    /// Send current CWD to HUD popups via pipe.
-    fn send_cwd_update(&self) {
-        pipe_message_to_plugin(
-            MessageToPlugin::new("cwd_update")
-                .with_payload(format!(
-                    "{}:{}",
-                    self.own_client_id,
-                    self.cwd.to_string_lossy()
-                )),
-        );
     }
 
     /// Tooltip: request the popup size for the current mode, from render().
@@ -284,6 +185,7 @@ impl ZellijPlugin for State {
         self.own_client_id = ids.client_id;
         self.cwd = ids.initial_cwd;
         self.hud_config = HudConfig::from_config(&configuration);
+        request_permission(PERMISSIONS);
 
         match self.role {
             Role::Hud | Role::Tooltip => {
@@ -331,134 +233,57 @@ impl ZellijPlugin for State {
                         tooltip_popup_size(&self.mode_actions, self.hud_config.tooltip_border);
                 }
 
-                request_permission(PERMISSIONS);
                 subscribe(&[
                     EventType::ModeUpdate,
                     EventType::TabUpdate,
                     EventType::PermissionRequestResult,
                 ]);
             }
-            Role::Daemon => {
-                self.owner_client = self.own_client_id;
-                self.plugin_config = configuration;
-
-                request_permission(PERMISSIONS);
-                subscribe(&[
-                    EventType::ModeUpdate,
-                    EventType::TabUpdate,
-                    EventType::Timer,
-                    EventType::PermissionRequestResult,
-                    EventType::RunCommandResult,
-                ]);
-                // Recurring timer for CWD and command widgets (no permission needed).
-                set_timeout(0.1);
-            }
+            Role::Daemon => self.daemon_load(configuration),
         }
     }
 
     fn update(&mut self, event: Event) -> bool {
+        if self.role == Role::Daemon {
+            return self.daemon_update(event);
+        }
         match event {
             Event::PermissionRequestResult(result) => {
                 if result == PermissionStatus::Granted {
                     self.has_permission = true;
-                    self.run_deferred_init();
-                    if self.role == Role::Daemon {
-                        // ModeUpdate may have arrived before the grant.
-                        self.sync_popups();
-                    }
                 }
                 true
             }
-            Event::RunCommandResult(exit_code, ref stdout, _stderr, ref context) => {
-                if let Some(name) = context.get(CMD_CONTEXT_USER) {
-                    let stdout_str = std::str::from_utf8(stdout)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    self.command_outputs.insert(
-                        name.clone(),
-                        CommandOutput {
-                            stdout: stdout_str.clone(),
-                            exit_code: exit_code.unwrap_or(-1),
-                        },
-                    );
-                    if self.popups_open {
-                        self.broadcast_cmd_update(name, &stdout_str);
+            Event::ModeUpdate(mode_info) => {
+                let is_owner = self.own_client_id == self.owner_client;
+                let base = mode_info.base_mode.unwrap_or_else(|| self.resolve_base_mode());
+                match popup_action(is_owner, mode_info.mode, base) {
+                    PopupAction::Ignore => false,
+                    PopupAction::Close => {
+                        close_self();
+                        false
+                    }
+                    PopupAction::Update => {
+                        // zellij sends several identical ModeUpdates per mode
+                        // switch; re-rendering each one mid-resize can show
+                        // an intermediate state.
+                        if self.mode_info.as_ref() == Some(&mode_info) {
+                            return false;
+                        }
+                        self.session_name = mode_info.session_name.clone().unwrap_or_default();
+                        self.mode = mode_info.mode;
+                        self.mode_info = Some(mode_info);
+                        self.apply_system_theme_once();
+                        if self.role == Role::Tooltip {
+                            self.refresh_mode_actions();
+                        }
+                        true
                     }
                 }
-                false
             }
-            Event::ModeUpdate(mode_info) => match self.role {
-                Role::Daemon => {
-                    let is_initial = self.mode_info.is_none() && self.has_permission;
-                    self.session_name = mode_info.session_name.clone().unwrap_or_default();
-                    self.mode = mode_info.mode;
-                    self.mode_info = Some(mode_info);
-                    self.apply_system_theme_once();
-                    if is_initial {
-                        self.run_deferred_init();
-                    }
-                    self.sync_popups();
-                    false
-                }
-                Role::Hud | Role::Tooltip => {
-                    let is_owner = self.own_client_id == self.owner_client;
-                    let base = mode_info.base_mode.unwrap_or_else(|| self.resolve_base_mode());
-                    match popup_action(is_owner, mode_info.mode, base) {
-                        PopupAction::Ignore => false,
-                        PopupAction::Close => {
-                            close_self();
-                            false
-                        }
-                        PopupAction::Update => {
-                            // zellij sends several identical ModeUpdates per mode
-                            // switch; re-rendering each one mid-resize can show
-                            // an intermediate state.
-                            if self.mode_info.as_ref() == Some(&mode_info) {
-                                return false;
-                            }
-                            self.session_name = mode_info.session_name.clone().unwrap_or_default();
-                            self.mode = mode_info.mode;
-                            self.mode_info = Some(mode_info);
-                            self.apply_system_theme_once();
-                            if self.role == Role::Tooltip {
-                                self.refresh_mode_actions();
-                            }
-                            true
-                        }
-                    }
-                }
-            },
-            Event::TabUpdate(tabs) => match self.role {
-                Role::Daemon => {
-                    // Closing the active tab destroys the popups silently.
-                    let reopen = self.popups_open && tab_vanished(self.prev_active_tab_id, &tabs);
-                    self.prev_active_tab_id = active_tab_id(&tabs);
-                    self.tabs = tabs;
-                    if reopen {
-                        self.popups_open = false;
-                        self.sync_popups();
-                    }
-                    false
-                }
-                Role::Hud | Role::Tooltip => {
-                    let old_tabs = std::mem::replace(&mut self.tabs, tabs);
-                    tabs_changed_visibly(&old_tabs, &self.tabs)
-                }
-            },
-            Event::Timer(_) => {
-                if self.role == Role::Daemon {
-                    set_timeout(1.0);
-                    if self.has_permission {
-                        let old_cwd = self.cwd.clone();
-                        self.update_cwd_from_focused_pane();
-                        if self.cwd != old_cwd && self.popups_open {
-                            self.send_cwd_update();
-                        }
-                        self.tick_command_widgets();
-                    }
-                }
-                false
+            Event::TabUpdate(tabs) => {
+                let old_tabs = std::mem::replace(&mut self.tabs, tabs);
+                tabs_changed_visibly(&old_tabs, &self.tabs)
             }
             _ => false,
         }
