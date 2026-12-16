@@ -52,38 +52,44 @@ const PERMISSIONS: &[PermissionType] = &[
 ///    hints right above the HUD. Resizes itself on mode changes and closes
 ///    itself on the base mode.
 pub(crate) struct State {
+    // ---- Shared ----
     pub(crate) role: Role,
     pub(crate) mode: InputMode,
     pub(crate) mode_info: Option<ModeInfo>,
     pub(crate) tabs: Vec<TabInfo>,
     pub(crate) has_permission: bool,
-    /// Daemon-side: whether the popups are believed to be open.
-    pub(crate) popups_open: bool,
-    /// Daemon-side: `tab_id` of the client's active tab at the last TabUpdate.
-    pub(crate) prev_active_tab_id: Option<usize>,
-    /// Initial CWD of the plugin
+    /// CWD of the focused pane (Daemon polls it, the HUD displays it)
     pub(crate) cwd: PathBuf,
     /// Session name
     pub(crate) session_name: String,
-    /// Raw plugin config from load(), forwarded to the popups
+    /// Raw plugin config from load() (the Daemon forwards it to the popups)
     pub(crate) plugin_config: BTreeMap<String, String>,
     /// Parsed configuration
     pub(crate) hud_config: HudConfig,
-    /// Output from user-defined command widgets, keyed by widget name.
+    /// Output from command widgets, keyed by widget name (the Daemon runs
+    /// them, the HUD displays the forwarded results).
     pub(crate) command_outputs: HashMap<String, CommandOutput>,
-    /// Per-command timer counters for interval tracking.
-    pub(crate) command_timers: HashMap<String, u32>,
     /// This instance's client ID (from get_plugin_ids).
     pub(crate) own_client_id: ClientId,
     /// The client a popup belongs to. For the Daemon: same as own_client_id.
     /// zellij clones popups for every client; only the owner's instance reacts.
     pub(crate) owner_client: ClientId,
-    /// Whether run_deferred_init() has already executed (prevents double-execution).
+
+    // ---- Daemon ----
+    /// Whether the popups are believed to be open.
+    pub(crate) popups_open: bool,
+    /// `tab_id` of the client's active tab at the last TabUpdate.
+    pub(crate) prev_active_tab_id: Option<usize>,
+    /// Per-command timer counters for interval tracking.
+    pub(crate) command_timers: HashMap<String, u32>,
+    /// Whether daemon_init() has already executed (prevents double-execution).
     pub(crate) init_done: bool,
-    /// Tooltip-side: last requested popup size (height, width).
+
+    // ---- Tooltip ----
+    /// Last requested popup size (height, width).
     pub(crate) tooltip_popup_size: (usize, usize),
-    /// Tooltip-side: keybindings of the current mode, extracted once per
-    /// mode change instead of on every render.
+    /// Keybindings of the current mode, extracted once per mode change
+    /// instead of on every render.
     pub(crate) mode_actions: ModeActions,
 }
 
