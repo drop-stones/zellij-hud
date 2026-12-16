@@ -13,15 +13,12 @@ On-demand status bar + which-key tooltip for zellij. Hidden in base mode (zero f
 nix develop -c cargo build --release --target wasm32-wasip1
 ```
 
-Load through a config alias named `zellij-hud` (the Daemon opens its popups by that alias, so `zellij plugin -- file:...` cannot open them):
-```kdl
-plugins {
-    zellij-hud location="file:/path/to/zellij-hud/target/wasm32-wasip1/release/zellij-hud.wasm"
-}
-load_plugins { "zellij-hud" }
+Try the local build in a throwaway session (rebuilds, then recreates session `hud-test`):
+```sh
+nix run .#dev                 # extra args go to zellij, e.g. `nix run .#dev -- -n default`
 ```
 
-Test in a separate session with such a config (`zellij --config-dir <dir> -s hud-test`). After rebuilding, `zellij kill-session hud-test` and start it again.
+It copies your `~/.config/zellij` config with the `zellij-hud` alias pointed at the local build. The plugin must be loaded through that alias (the Daemon opens its popups by it), so `zellij plugin -- file:...` cannot show them. Env overrides: `ZELLIJ_HUD_SESSION`, `ZELLIJ_CONFIG_DIR`.
 
 ## Architecture: Daemon + HUD + Tooltip
 
