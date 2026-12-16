@@ -1,16 +1,12 @@
-use zellij_tile::prelude::*;
-
 use crate::action_types::ActionType;
 use crate::keybinds::{get_actions_for_mode, group_common_keys};
 use crate::State;
 use zellij_hud::text::visible_len;
-use zellij_hud::tooltip_layout::{
-    tooltip_position_size, tooltip_size, FRAME_COLS, FRAME_ROWS,
-};
+use zellij_hud::tooltip_layout::{FRAME_COLS, FRAME_ROWS};
 
 impl State {
     /// Render vertical which-key style tooltip.
-    /// The pane is sized to match the content — no leading/trailing blank rows needed.
+    /// The popup is sized to match the content — no leading/trailing blank rows needed.
     pub(crate) fn render_tooltip(&self, rows: usize, cols: usize) {
         let mode_info = match &self.mode_info {
             Some(m) => m,
@@ -153,82 +149,6 @@ impl State {
             print!("{bdr_color}└{}┘{reset}", "─".repeat(cols.saturating_sub(2)));
         }
     }
-
-    /// Resize the tooltip pane to the current mode's content size.
-    /// Always calls the API so the host re-renders at the correct dimensions.
-    pub(crate) fn resize_tooltip_for_mode(&mut self) {
-        let (plugin_id, mode_info) = match (self.own_plugin_id, &self.mode_info) {
-            (Some(id), Some(mi)) => (id, mi),
-            _ => return,
-        };
-        if self.tabs.is_empty() {
-            return;
-        }
-        let border = self.hud_config.tooltip_border;
-        let (height, width) = tooltip_size(mode_info, self.mode, border);
-        if height == 0 || width == 0 {
-            return;
-        }
-        let coords = tooltip_coordinates_at_size(
-            height, width, &self.tabs,
-            self.hud_config.enable_status_bar,
-            &self.hud_config.tooltip_position,
-        );
-        change_floating_panes_coordinates(vec![(PaneId::Plugin(plugin_id), coords)]);
-    }
-
-    /// Reposition the tooltip at current content size (for TabUpdate / display area change).
-    pub(crate) fn reposition_tooltip(&self) {
-        let (plugin_id, mode_info) = match (self.own_plugin_id, &self.mode_info) {
-            (Some(id), Some(mi)) => (id, mi),
-            _ => return,
-        };
-        if self.tabs.is_empty() {
-            return;
-        }
-        let border = self.hud_config.tooltip_border;
-        let (height, width) = tooltip_size(mode_info, self.mode, border);
-        if height == 0 || width == 0 {
-            return;
-        }
-        let coords = tooltip_coordinates_at_size(
-            height, width, &self.tabs,
-            self.hud_config.enable_status_bar,
-            &self.hud_config.tooltip_position,
-        );
-        change_floating_panes_coordinates(vec![(PaneId::Plugin(plugin_id), coords)]);
-    }
-
-}
-
-/// Build FloatingPaneCoordinates for a tooltip given explicit dimensions.
-/// The pane is always borderless (border is drawn manually inside render_tooltip).
-fn tooltip_coordinates_at_size(
-    tt_rows: usize,
-    tt_cols: usize,
-    tabs: &[TabInfo],
-    status_bar_enabled: bool,
-    position: &str,
-) -> FloatingPaneCoordinates {
-    let (area_rows, area_cols) = tabs
-        .iter()
-        .find(|t| t.active)
-        .map(|t| (t.display_area_rows, t.display_area_columns))
-        .unwrap_or((24, 80));
-
-    let (x, y, w, h) = tooltip_position_size(
-        tt_rows, tt_cols, area_rows, area_cols, status_bar_enabled, position,
-    );
-
-    FloatingPaneCoordinates::new(
-        Some(format!("{x}")),
-        Some(format!("{y}")),
-        Some(format!("{w}")),
-        Some(format!("{h}")),
-        Some(true),
-        Some(true), // always borderless: manual border drawn in render_tooltip
-    )
-    .unwrap_or_default()
 }
 
 /// Move the cursor to the start of `row` (0-based) in the plugin's pane.

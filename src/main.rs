@@ -10,57 +10,65 @@ use std::path::PathBuf;
 
 use zellij_hud::{action_types, config, keybinds};
 use zellij_hud::commands::{shell_escape, CMD_CONTEXT_USER, CommandOutput};
+use zellij_hud::decisions::{daemon_action, popup_action, DaemonAction, PopupAction};
 use zellij_hud::input_mode::mode_from_str;
-use zellij_hud::decisions::{decide_mode_sync, decide_mode_update};
-use zellij_hud::pipe::{
-    parse_client_prefixed, parse_close_payload, parse_cmd_update_payload, parse_mode_sync_payload,
-};
+use zellij_hud::pipe::{parse_client_prefixed, parse_cmd_update_payload};
 use zellij_hud::role::Role;
-use zellij_hud::tabs::tabs_changed_visibly;
+use zellij_hud::tabs::{active_tab_id, tab_vanished, tabs_changed_visibly};
 use zellij_hud::text::visible_len;
-use zellij_hud::tooltip_layout::is_tooltip_hidden_mode;
+use zellij_hud::tooltip_layout::{tooltip_popup_size, tooltip_size};
 
 use config::HudConfig;
 
 pub(crate) const CONFIG_IS_HUD: &str = "is_hud";
 pub(crate) const CONFIG_IS_TOOLTIP: &str = "is_tooltip";
-/// Config key for which client_id spawned this HUD/Tooltip instance.
-pub(crate) const CONFIG_SPAWNED_FOR_CLIENT: &str = "spawned_for_client";
-/// Config key for the per-spawn sequence number used to filter stale close pipes.
-pub(crate) const CONFIG_SPAWN_SEQ: &str = "spawn_seq";
+/// Config key for the client a HUD/Tooltip popup belongs to.
+pub(crate) const CONFIG_OWNER_CLIENT: &str = "owner_client";
+/// Config keys seeding a popup with the Daemon's latest state, so it can
+/// render immediately instead of waiting for its first events.
+pub(crate) const CONFIG_INITIAL_MODE_INFO: &str = "initial_mode_info";
+pub(crate) const CONFIG_INITIAL_TABS: &str = "initial_tabs";
 
-/// On-demand floating status bar and keybinding tooltip for zellij.
+/// Permissions requested by every role. Permissions are granted per plugin
+/// instance, so the popups must request them too (silently granted from the
+/// cache once the Daemon was allowed). Requesting the same set everywhere
+/// keeps the single cache entry for this plugin URL intact.
+const PERMISSIONS: &[PermissionType] = &[
+    PermissionType::ReadApplicationState,
+    PermissionType::ChangeApplicationState,
+    PermissionType::MessageAndLaunchOtherPlugins,
+    PermissionType::RunCommands,
+];
+
+/// On-demand status bar and keybinding tooltip for zellij.
 ///
 /// Architecture: three roles in one plugin binary.
 ///
-/// 1. **Daemon**: Runs hidden in the background,
-///    listens to ModeUpdate events. Spawns/closes HUD and Tooltip instances.
+/// 1. **Daemon**: Runs in the background (one instance per client),
+///    listens to ModeUpdate events and opens the HUD and Tooltip popups
+///    when its client enters a non-base mode.
 ///
-/// 2. **HUD**: Spawned as a floating pane by the daemon.
-///    Renders the status bar. Closes itself when mode returns to Locked.
+/// 2. **HUD**: An info popup rendering the status bar on the bottom row.
+///    Closes itself when its client returns to the base mode.
 ///
-/// 3. **Tooltip**: Spawned as a floating pane by the daemon.
-///    Renders which-key style keybinding hints. Dynamically resizes itself
-///    on mode changes via `change_floating_panes_coordinates`.
+/// 3. **Tooltip**: An info popup rendering which-key style keybinding
+///    hints right above the HUD. Resizes itself on mode changes and closes
+///    itself on the base mode.
 pub(crate) struct State {
     pub(crate) role: Role,
     pub(crate) mode: InputMode,
     pub(crate) mode_info: Option<ModeInfo>,
     pub(crate) tabs: Vec<TabInfo>,
     pub(crate) has_permission: bool,
-    pub(crate) hud_is_open: bool,
-    pub(crate) tooltip_is_open: bool,
-    /// Own plugin ID for self-movement across tabs
-    pub(crate) own_plugin_id: Option<u32>,
-    /// 1-based index of the tab the pane is currently on
-    pub(crate) active_tab_idx: usize,
-    /// 1-based tab index from spawn config; active clone moves here immediately on permission.
-    pub(crate) initial_tab: usize,
+    /// Daemon-side: whether the popups are believed to be open.
+    pub(crate) popups_open: bool,
+    /// Daemon-side: `tab_id` of the client's active tab at the last TabUpdate.
+    pub(crate) prev_active_tab_id: Option<usize>,
     /// Initial CWD of the plugin
     pub(crate) cwd: PathBuf,
     /// Session name
     pub(crate) session_name: String,
-    /// Raw plugin config from load(), forwarded to spawned instances
+    /// Raw plugin config from load(), forwarded to the popups
     pub(crate) plugin_config: BTreeMap<String, String>,
     /// Parsed configuration
     pub(crate) hud_config: HudConfig,
@@ -74,25 +82,13 @@ pub(crate) struct State {
     pub(crate) command_timers: HashMap<String, u32>,
     /// This instance's client ID (from get_plugin_ids).
     pub(crate) own_client_id: ClientId,
-    /// The client ID that spawned this HUD/Tooltip instance.
-    /// Set from plugin config at load time. For Daemon: same as own_client_id.
-    /// Only the clone whose own_client_id == spawned_for_client follows tab changes
-    /// and resizes, preventing multiple clones from fighting.
-    pub(crate) spawned_for_client: ClientId,
+    /// The client a popup belongs to. For the Daemon: same as own_client_id.
+    /// zellij clones popups for every client; only the owner's instance reacts.
+    pub(crate) owner_client: ClientId,
     /// Whether run_deferred_init() has already executed (prevents double-execution).
     pub(crate) init_done: bool,
-    /// Set when mode changes; render() clears the pane and resizes before drawing.
-    pub(crate) tooltip_needs_resize: bool,
-    /// Daemon-side: monotonically increasing counter; bumped on every spawn so each
-    /// HUD/Tooltip instance has a unique seq, and stale close pipes targeting a
-    /// previous instance can be filtered out.
-    pub(crate) next_spawn_seq: u32,
-    /// Daemon-side: seq of the currently-open HUD instance (0 = none open).
-    pub(crate) current_hud_seq: u32,
-    /// Daemon-side: seq of the currently-open Tooltip instance (0 = none open).
-    pub(crate) current_tooltip_seq: u32,
-    /// HUD/Tooltip-side: this instance's seq (matched against close pipe payloads).
-    pub(crate) spawn_seq: u32,
+    /// Tooltip-side: last requested popup size (height, width).
+    pub(crate) tooltip_popup_size: (usize, usize),
 }
 
 impl Default for State {
@@ -103,13 +99,8 @@ impl Default for State {
             mode_info: None,
             tabs: Vec::new(),
             has_permission: false,
-            hud_is_open: false,
-            tooltip_is_open: false,
-            own_plugin_id: None,
-            own_client_id: 0,
-            spawned_for_client: 0,
-            active_tab_idx: 0,
-            initial_tab: 0,
+            popups_open: false,
+            prev_active_tab_id: None,
             cwd: PathBuf::new(),
             session_name: String::new(),
             plugin_config: BTreeMap::new(),
@@ -118,12 +109,10 @@ impl Default for State {
             enable_tooltip: true,
             command_outputs: HashMap::new(),
             command_timers: HashMap::new(),
+            own_client_id: 0,
+            owner_client: 0,
             init_done: false,
-            tooltip_needs_resize: false,
-            next_spawn_seq: 0,
-            current_hud_seq: 0,
-            current_tooltip_seq: 0,
-            spawn_seq: 0,
+            tooltip_popup_size: (0, 0),
         }
     }
 }
@@ -190,137 +179,44 @@ impl State {
 
     /// One-time setup after permission is granted.
     ///
-    /// Called from PermissionRequestResult(Granted).  Only uses
-    /// fire-and-forget APIs (no `bytes_from_stdin().unwrap()`) so it
-    /// won't panic even if the host hasn't fully applied permissions
-    /// due to a race condition.  Guarded by `init_done`.
-    ///
-    /// Tab-following (`break_panes_to_tab_with_index`) and CWD update
-    /// (`get_focused_pane_info`) are handled by TabUpdate and Timer
-    /// respectively, since their shims panic on permission denial.
+    /// Called from PermissionRequestResult(Granted) or the first ModeUpdate
+    /// after it. Guarded by `init_done`.
     fn run_deferred_init(&mut self) {
         if self.init_done {
             return;
         }
         self.init_done = true;
-        match self.role {
-            Role::Hud => {
-                if let Some(plugin_id) = self.own_plugin_id {
-                    rename_plugin_pane(plugin_id, "");
-                }
-            }
-            // Tooltip: title is drawn manually in the border; no pane rename needed.
-            Role::Tooltip => {}
-            Role::Daemon => {
-                hide_self();
-            }
-        }
-        match self.role {
-            Role::Hud => {
-                pipe_message_to_plugin(MessageToPlugin::new("request_mode_sync"));
-            }
-            Role::Tooltip => {
-                pipe_message_to_plugin(MessageToPlugin::new("request_mode_sync"));
-            }
-            Role::Daemon => {
-                // Start running command widgets now that permission is granted.
-                // Results are stored and forwarded to HUD via pipe/config.
-                self.run_all_command_widgets();
-            }
+        if self.role == Role::Daemon {
+            // Only matters when loaded as a pane (e.g. `zellij plugin`);
+            // a `load_plugins` background instance has no pane to hide.
+            hide_self();
+            // Results are cached and forwarded to the HUD via config/pipe.
+            self.run_all_command_widgets();
         }
     }
 
-    /// Move the plugin pane to follow the spawning client's active tab.
-    /// Only the active clone (`own_client_id == spawned_for_client`) acts.
-    ///
-    /// Called from TabUpdate and from PermissionRequestResult: a TabUpdate
-    /// that arrives before permission is granted has to skip the move
-    /// (`break_panes_to_tab_with_index` panics on denial), and we only
-    /// update `active_tab_idx` after a successful move attempt so the
-    /// post-permission call still detects the mismatch and moves the pane.
-    fn follow_active_tab(&mut self) {
-        if !matches!(self.role, Role::Hud | Role::Tooltip) {
+    /// Apply the system theme from ModeInfo styling (first time only).
+    fn apply_system_theme_once(&mut self) {
+        if !self.hud_config.use_system_theme {
             return;
         }
-        if !self.has_permission {
-            return;
-        }
-        if self.own_client_id != self.spawned_for_client {
-            return;
-        }
-        let Some(active_tab_index) = self.tabs.iter().position(|t| t.active) else {
-            return;
-        };
-        let new_idx = active_tab_index + 1;
-        if self.active_tab_idx == new_idx {
-            return;
-        }
-        if let Some(id) = self.own_plugin_id {
-            break_panes_to_tab_with_index(
-                &[PaneId::Plugin(id)],
-                new_idx.saturating_sub(1),
-                false,
-            );
-        }
-        self.active_tab_idx = new_idx;
-    }
-
-    /// Spawn HUD/Tooltip if the Daemon is in a non-base mode and all required state
-    /// (tabs, mode_info) is available.  Returns true if any pane was spawned.
-    /// Callers are responsible for broadcasting mode_sync; this method only
-    /// sends the heavyweight mode_info_sync when new instances are created.
-    fn daemon_try_spawn(&mut self) -> bool {
-        if self.role != Role::Daemon || !self.has_permission {
-            return false;
-        }
-        // mode_info being None means no ModeUpdate has arrived yet; self.mode is
-        // stale (default Locked).  Wait until mode_info is populated.
-        if self.mode_info.is_none() || self.tabs.is_empty() {
-            return false;
-        }
-        let base = self.resolve_base_mode();
-        let mode = self.mode;
-        if mode == base {
-            return false;
-        }
-        let mut spawned = false;
-        if self.enable_status_bar && !self.hud_is_open {
-            self.spawn_hud();
-            spawned = true;
-        }
-        if !is_tooltip_hidden_mode(mode, base) && self.enable_tooltip && !self.tooltip_is_open {
-            self.spawn_tooltip(mode);
-            spawned = true;
-        }
-        if spawned {
-            self.broadcast_mode_info_sync();
-        }
-        spawned
-    }
-
-    /// Broadcast this Daemon instance's current mode to all peers via pipe.
-    fn broadcast_mode_sync(&self) {
-        pipe_message_to_plugin(
-            MessageToPlugin::new("mode_sync")
-                .with_payload(format!("{}:{:?}", self.own_client_id, self.mode)),
-        );
-    }
-
-    /// Send the full ModeInfo JSON to peers. Only needed when a new
-    /// HUD/Tooltip is spawned or when responding to `request_mode_sync`,
-    /// not on every mode change.
-    fn broadcast_mode_info_sync(&self) {
         if let Some(mi) = &self.mode_info {
-            if let Ok(json) = serde_json::to_string(mi) {
-                pipe_message_to_plugin(
-                    MessageToPlugin::new("mode_info_sync")
-                        .with_payload(format!("{}:{}", self.own_client_id, json)),
-                );
-            }
+            self.hud_config.apply_system_theme(&mi.style.colors, &self.plugin_config);
+            self.hud_config.use_system_theme = false;
         }
     }
 
-    /// Send a single command widget result to HUD instances via pipe.
+    /// Daemon: open or forget the popups according to the current mode.
+    fn sync_popups(&mut self) {
+        let ready = self.has_permission && self.mode_info.is_some();
+        match daemon_action(self.mode, self.resolve_base_mode(), self.popups_open, ready) {
+            DaemonAction::Open => self.open_popups(),
+            DaemonAction::MarkClosed => self.popups_open = false,
+            DaemonAction::Nothing => {}
+        }
+    }
+
+    /// Send a single command widget result to HUD popups via pipe.
     fn broadcast_cmd_update(&self, name: &str, stdout: &str) {
         pipe_message_to_plugin(
             MessageToPlugin::new("cmd_update")
@@ -328,7 +224,7 @@ impl State {
         );
     }
 
-    /// Send current CWD to HUD instances via pipe.
+    /// Send current CWD to HUD popups via pipe.
     fn send_cwd_update(&self) {
         pipe_message_to_plugin(
             MessageToPlugin::new("cwd_update")
@@ -340,37 +236,39 @@ impl State {
         );
     }
 
-    /// Handle a "mode_sync:{client_id}:{mode}" pipe message (HUD/Tooltip only).
-    /// Daemons ignore this; HUD/Tooltip update their display mode from their spawner's Daemon.
-    fn handle_mode_sync_pipe(&mut self, payload: &str) -> bool {
-        if self.role == Role::Daemon {
-            return false;
-        }
-
-        let (client_id, mode) = match parse_mode_sync_payload(payload) {
-            Some(v) => v,
-            None => return false,
+    /// Tooltip: request the popup size for the current mode, from render().
+    ///
+    /// Mirrors zellij's own mode-hints popup: compare against the size
+    /// actually being rendered, and request each wanted size only once (it
+    /// may be clamped to the viewport and never match). The caller renders
+    /// right away; zellij drops a render whose size no longer matches and
+    /// asks for a fresh one at the new size.
+    fn request_tooltip_size(&mut self, rows: usize, cols: usize) {
+        let Some(mi) = &self.mode_info else {
+            return;
         };
-        // Only react to the Daemon that spawned us.
-        if client_id != self.spawned_for_client {
-            return false;
+        let wanted = tooltip_popup_size(mi, self.mode, self.hud_config.tooltip_border);
+        if (rows, cols) != wanted && self.tooltip_popup_size != wanted {
+            self.tooltip_popup_size = wanted;
+            let (height, width) = wanted;
+            set_popup_size(width, height);
         }
+    }
 
-        let base = self.resolve_base_mode();
-        let decision = decide_mode_sync(
-            self.role == Role::Tooltip,
-            self.own_client_id == self.spawned_for_client,
-            self.mode,
-            mode,
-            base,
-        );
-        if let Some(m) = decision.new_self_mode {
-            self.mode = m;
-        }
-        if decision.tooltip_needs_resize {
-            self.tooltip_needs_resize = true;
-        }
-        decision.should_render
+    /// Whether the current mode has nothing to list in the tooltip.
+    fn tooltip_is_empty(&self) -> bool {
+        self.mode_info.as_ref().map_or(true, |mi| {
+            tooltip_size(mi, self.mode, self.hud_config.tooltip_border) == (0, 0)
+        })
+    }
+
+    /// Tooltip for a mode without bindings: a single cell showing the mode icon.
+    fn render_tooltip_icon(&self) {
+        let c = &self.hud_config;
+        let mode_switch = action_types::ActionType::SwitchToMode(self.mode);
+        let icon = mode_switch.icon();
+        let fg = c.resolve_color_with_accent("accent", &c.palette, self.mode).fg();
+        print!("{fg}{icon}\x1b[0m");
     }
 }
 
@@ -378,50 +276,25 @@ register_plugin!(State);
 
 impl ZellijPlugin for State {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
-        if configuration
-            .get(CONFIG_IS_HUD)
-            .map_or(false, |v| v == "true")
-        {
+        if configuration.get(CONFIG_IS_HUD).map_or(false, |v| v == "true") {
             self.role = Role::Hud;
-        } else if configuration
-            .get(CONFIG_IS_TOOLTIP)
-            .map_or(false, |v| v == "true")
-        {
+        } else if configuration.get(CONFIG_IS_TOOLTIP).map_or(false, |v| v == "true") {
             self.role = Role::Tooltip;
         }
 
+        let ids = get_plugin_ids();
+        self.own_client_id = ids.client_id;
+        self.cwd = ids.initial_cwd;
+        self.hud_config = HudConfig::from_config(&configuration);
+
         match self.role {
             Role::Hud | Role::Tooltip => {
-                self.hud_config = HudConfig::from_config(&configuration);
-
-                let ids = get_plugin_ids();
-                self.own_plugin_id = Some(ids.plugin_id);
-                self.own_client_id = ids.client_id;
-                self.cwd = ids.initial_cwd;
-
-                // Determine which client's Daemon spawned us for tab-following.
-                // Falls back to own_client_id if missing (single-client scenario).
-                self.spawned_for_client = configuration
-                    .get(CONFIG_SPAWNED_FOR_CLIENT)
+                self.owner_client = configuration
+                    .get(CONFIG_OWNER_CLIENT)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(self.own_client_id);
 
-                // Per-spawn sequence number. Used to filter stale close pipes
-                // intended for a previous instance with the same spawned_for_client.
-                self.spawn_seq = configuration
-                    .get(CONFIG_SPAWN_SEQ)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-
-                // Tab the Daemon was on when it spawned us; active clone moves here immediately.
-                self.initial_tab = configuration
-                    .get("initial_tab")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(1);
-
-                // Seed mode and session_name from Daemon's config so
-                // the HUD/Tooltip can render immediately without waiting
-                // for permission-dependent pipe messages.
+                // Seed state from the Daemon so the popup can render right away.
                 if let Some(mode) = configuration.get("initial_mode").and_then(|s| mode_from_str(s)) {
                     self.mode = mode;
                 }
@@ -431,9 +304,13 @@ impl ZellijPlugin for State {
                 if let Some(cwd) = configuration.get("initial_cwd").filter(|s| !s.is_empty()) {
                     self.cwd = PathBuf::from(cwd);
                 }
-
-                // Seed command widget outputs from Daemon's latest results.
-                // This allows HUD to render a complete status bar immediately.
+                self.mode_info = configuration
+                    .get(CONFIG_INITIAL_MODE_INFO)
+                    .and_then(|json| serde_json::from_str(json).ok());
+                self.tabs = configuration
+                    .get(CONFIG_INITIAL_TABS)
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .unwrap_or_default();
                 if self.role == Role::Hud {
                     for (key, value) in &configuration {
                         if let Some(name) = key.strip_prefix("cmd_result_") {
@@ -447,49 +324,31 @@ impl ZellijPlugin for State {
                         }
                     }
                 }
+                self.plugin_config = configuration;
+                self.apply_system_theme_once();
+                if self.role == Role::Tooltip {
+                    if let Some(mi) = &self.mode_info {
+                        self.tooltip_popup_size =
+                            tooltip_popup_size(mi, self.mode, self.hud_config.tooltip_border);
+                    }
+                }
 
-                set_selectable(false);
-
-                // Request the same 4 permissions as Daemon. All roles share the
-                // same WASM URL, so they share a single permission cache entry.
-                // Requesting different sets causes cache overwrites that drop
-                // RunCommands, forcing repeated permission dialogs.
-                request_permission(&[
-                    PermissionType::ReadApplicationState,
-                    PermissionType::ChangeApplicationState,
-                    PermissionType::MessageAndLaunchOtherPlugins,
-                    PermissionType::RunCommands,
-                ]);
+                request_permission(PERMISSIONS);
                 subscribe(&[
                     EventType::ModeUpdate,
                     EventType::TabUpdate,
-                    EventType::Timer,
                     EventType::PermissionRequestResult,
                 ]);
-
-                // Initial timer for deferred init fallback.
-                set_timeout(0.1);
             }
             Role::Daemon => {
-                let ids = get_plugin_ids();
-                self.own_client_id = ids.client_id;
-                self.cwd = ids.initial_cwd;
-                self.spawned_for_client = self.own_client_id;
+                self.owner_client = self.own_client_id;
                 self.enable_status_bar =
                     configuration.get("enable_status_bar").map_or(true, |v| v != "false");
                 self.enable_tooltip =
                     configuration.get("enable_tooltip").map_or(true, |v| v != "false");
-                // Parse HudConfig for command widget definitions.
-                // Daemon runs commands on behalf of HUD.
-                self.hud_config = HudConfig::from_config(&configuration);
                 self.plugin_config = configuration;
 
-                request_permission(&[
-                    PermissionType::ReadApplicationState,
-                    PermissionType::ChangeApplicationState,
-                    PermissionType::MessageAndLaunchOtherPlugins,
-                    PermissionType::RunCommands,
-                ]);
+                request_permission(PERMISSIONS);
                 subscribe(&[
                     EventType::ModeUpdate,
                     EventType::TabUpdate,
@@ -497,7 +356,7 @@ impl ZellijPlugin for State {
                     EventType::PermissionRequestResult,
                     EventType::RunCommandResult,
                 ]);
-                // Deferred init fallback (Timer doesn't require permission).
+                // Recurring timer for CWD and command widgets (no permission needed).
                 set_timeout(0.1);
             }
         }
@@ -509,14 +368,10 @@ impl ZellijPlugin for State {
                 if result == PermissionStatus::Granted {
                     self.has_permission = true;
                     self.run_deferred_init();
-                    // Race recovery: ModeUpdate may have arrived before permission
-                    // was granted and the spawn was skipped.
-                    self.daemon_try_spawn();
-                    // Race recovery: TabUpdate may have arrived before permission
-                    // was granted; the move was skipped and won't be retried unless
-                    // the active tab changes.  Force a follow now using the cached
-                    // tabs so the pane reaches the right tab without waiting.
-                    self.follow_active_tab();
+                    if self.role == Role::Daemon {
+                        // ModeUpdate may have arrived before the grant.
+                        self.sync_popups();
+                    }
                 }
                 true
             }
@@ -533,180 +388,95 @@ impl ZellijPlugin for State {
                             exit_code: exit_code.unwrap_or(-1),
                         },
                     );
-                    // Daemon: forward result to HUD via pipe.
-                    if self.role == Role::Daemon && self.hud_is_open {
+                    if self.popups_open {
                         self.broadcast_cmd_update(name, &stdout_str);
                     }
                 }
-                // Only Daemon receives this (HUD no longer runs commands).
                 false
             }
-            Event::ModeUpdate(mode_info) => {
-                let new_mode = mode_info.mode;
-                // Fallback: if PermissionRequestResult arrived before this
-                // ModeUpdate, init already ran.  If not, run it now.
-                let is_initial = self.mode_info.is_none() && self.has_permission;
-
-                self.session_name = mode_info.session_name.clone().unwrap_or_default();
-
-                // Apply system theme on first ModeUpdate (Styling is now available).
-                if self.hud_config.use_system_theme {
-                    self.hud_config.apply_system_theme(
-                        &mode_info.style.colors,
-                        &self.plugin_config,
-                    );
-                    // Only apply once; subsequent ModeUpdates won't change the theme.
-                    self.hud_config.use_system_theme = false;
+            Event::ModeUpdate(mode_info) => match self.role {
+                Role::Daemon => {
+                    let is_initial = self.mode_info.is_none() && self.has_permission;
+                    self.session_name = mode_info.session_name.clone().unwrap_or_default();
+                    self.mode = mode_info.mode;
+                    self.mode_info = Some(mode_info);
+                    self.apply_system_theme_once();
+                    if is_initial {
+                        self.run_deferred_init();
+                    }
+                    self.sync_popups();
+                    false
                 }
-
-                self.mode_info = Some(mode_info);
-
-                if is_initial {
-                    self.run_deferred_init();
-                }
-
-                let base = self.resolve_base_mode();
-                let is_active_clone = self.own_client_id == self.spawned_for_client;
-
-                let decision = decide_mode_update(
-                    self.role,
-                    new_mode,
-                    base,
-                    self.mode,
-                    is_active_clone,
-                    self.has_permission,
-                    self.hud_is_open,
-                    self.tooltip_is_open,
-                    is_initial,
-                );
-
-                if let Some(m) = decision.new_self_mode {
-                    self.mode = m;
-                }
-                if decision.close_hud {
-                    self.close_hud_via_pipe();
-                    self.hud_is_open = false;
-                }
-                if decision.close_tooltip {
-                    self.close_tooltip_via_pipe();
-                    self.tooltip_is_open = false;
-                }
-                if decision.daemon_try_spawn {
-                    self.daemon_try_spawn();
-                }
-                if decision.broadcast_mode_sync {
-                    self.broadcast_mode_sync();
-                }
-                if decision.tooltip_needs_resize {
-                    self.tooltip_needs_resize = true;
-                }
-                decision.should_render
-            }
-            Event::TabUpdate(tabs) => {
-                let old_tabs = std::mem::replace(&mut self.tabs, tabs);
-                let should_render = tabs_changed_visibly(&old_tabs, &self.tabs);
-
-                if self.role == Role::Hud || self.role == Role::Tooltip {
-                    self.follow_active_tab();
-
-                    let is_active_clone = self.own_client_id == self.spawned_for_client;
-                    if self.role == Role::Tooltip && is_active_clone && self.has_permission {
-                        let base = self.resolve_base_mode();
-                        if !is_tooltip_hidden_mode(self.mode, base) {
-                            self.reposition_tooltip();
+                Role::Hud | Role::Tooltip => {
+                    let is_owner = self.own_client_id == self.owner_client;
+                    let base = mode_info.base_mode.unwrap_or_else(|| self.resolve_base_mode());
+                    match popup_action(is_owner, mode_info.mode, base) {
+                        PopupAction::Ignore => false,
+                        PopupAction::Close => {
+                            close_self();
+                            false
                         }
-                    }
-                }
-                // Daemon: tabs just arrived; if permission already granted and we're
-                // in non-base mode, this is the spawn recovery for the rare race where
-                // PermissionRequestResult fired before the first TabUpdate.
-                self.daemon_try_spawn();
-                should_render
-            }
-            Event::Timer(_) => {
-                // Fallback: run init if neither PermissionRequestResult
-                // nor ModeUpdate triggered it yet.
-                if self.has_permission && !self.init_done {
-                    self.run_deferred_init();
-                }
-                match self.role {
-                    Role::Hud => {
-                        // HUD no longer runs commands (Daemon handles them).
-                        // No recurring timer needed; updates arrive via pipe.
-                        false
-                    }
-                    Role::Tooltip => false,
-                    Role::Daemon => {
-                        set_timeout(1.0);
-                        if self.has_permission {
-                            // Update CWD and send to HUD if changed.
-                            let old_cwd = self.cwd.clone();
-                            self.update_cwd_from_focused_pane();
-                            if self.cwd != old_cwd && self.hud_is_open {
-                                self.send_cwd_update();
+                        PopupAction::Update => {
+                            // zellij sends several identical ModeUpdates per mode
+                            // switch; re-rendering each one mid-resize can show
+                            // an intermediate state.
+                            if self.mode_info.as_ref() == Some(&mode_info) {
+                                return false;
                             }
-                            // Tick command widget intervals and run due commands.
-                            self.tick_command_widgets();
+                            self.session_name = mode_info.session_name.clone().unwrap_or_default();
+                            self.mode = mode_info.mode;
+                            self.mode_info = Some(mode_info);
+                            self.apply_system_theme_once();
+                            true
                         }
-                        false
                     }
                 }
+            },
+            Event::TabUpdate(tabs) => match self.role {
+                Role::Daemon => {
+                    // Closing the active tab destroys the popups silently.
+                    let reopen = self.popups_open && tab_vanished(self.prev_active_tab_id, &tabs);
+                    self.prev_active_tab_id = active_tab_id(&tabs);
+                    self.tabs = tabs;
+                    if reopen {
+                        self.popups_open = false;
+                        self.sync_popups();
+                    }
+                    false
+                }
+                Role::Hud | Role::Tooltip => {
+                    let old_tabs = std::mem::replace(&mut self.tabs, tabs);
+                    tabs_changed_visibly(&old_tabs, &self.tabs)
+                }
+            },
+            Event::Timer(_) => {
+                if self.role == Role::Daemon {
+                    set_timeout(1.0);
+                    if self.has_permission {
+                        let old_cwd = self.cwd.clone();
+                        self.update_cwd_from_focused_pane();
+                        if self.cwd != old_cwd && self.popups_open {
+                            self.send_cwd_update();
+                        }
+                        self.tick_command_widgets();
+                    }
+                }
+                false
             }
             _ => false,
         }
     }
 
     fn pipe(&mut self, message: PipeMessage) -> bool {
+        if self.role != Role::Hud {
+            return false;
+        }
         let payload = message.payload.as_deref().unwrap_or("");
         match message.name.as_str() {
-            "mode_sync" => self.handle_mode_sync_pipe(payload),
-            "mode_info_sync" => {
-                if self.role == Role::Daemon {
-                    return false;
-                }
-                // Parse "client_id:json" payload.
-                if let Some((client_id, json)) = parse_client_prefixed(payload) {
-                    if client_id != self.spawned_for_client {
-                        return false;
-                    }
-                    if let Ok(mi) = serde_json::from_str::<ModeInfo>(json) {
-                        // Apply system theme from ModeInfo styling (first time only).
-                        if self.hud_config.use_system_theme {
-                            self.hud_config.apply_system_theme(
-                                &mi.style.colors,
-                                &self.plugin_config,
-                            );
-                            self.hud_config.use_system_theme = false;
-                        }
-                        let mi_mode = mi.mode;
-                        self.mode_info = Some(mi);
-                        // For Tooltip: trigger render only when mode_info matches the
-                        // currently-displayed mode (self.mode is driven by mode_sync).
-                        // Prevents a flash of mismatched keybindings if mode_sync has
-                        // not yet propagated.
-                        if self.role != Role::Tooltip || mi_mode == self.mode {
-                            return true;
-                        }
-                    }
-                }
-                false
-            }
-            "request_mode_sync" => {
-                // HUD/Tooltip asks for current mode on load.
-                // Each Daemon responds; HUD/Tooltip will use only their spawner's reply.
-                if self.role == Role::Daemon && self.has_permission {
-                    self.broadcast_mode_sync();
-                    self.broadcast_mode_info_sync();
-                }
-                false
-            }
             "cmd_update" => {
-                // Daemon sends "cmd_update" with payload "client_id:name:value".
-                if self.role != Role::Hud {
-                    return false;
-                }
+                // Payload: "client_id:name:value".
                 if let Some((client_id, name, value)) = parse_cmd_update_payload(payload) {
-                    if client_id == self.spawned_for_client {
+                    if client_id == self.owner_client {
                         self.command_outputs.insert(
                             name.to_string(),
                             CommandOutput {
@@ -720,41 +490,11 @@ impl ZellijPlugin for State {
                 false
             }
             "cwd_update" => {
-                // Daemon sends "cwd_update" with payload "client_id:path".
-                if self.role != Role::Hud {
-                    return false;
-                }
+                // Payload: "client_id:path".
                 if let Some((client_id, cwd)) = parse_client_prefixed(payload) {
-                    if client_id == self.spawned_for_client {
+                    if client_id == self.owner_client {
                         self.cwd = PathBuf::from(cwd);
                         return true;
-                    }
-                }
-                false
-            }
-            "close_hud" => {
-                // Payload format: "client_id:seq". The seq filter ensures a stale
-                // close pipe targeting a previous HUD instance does not close a
-                // freshly-spawned one with the same spawned_for_client.
-                if self.role == Role::Hud {
-                    let (cid, seq) = match parse_close_payload(payload) {
-                        Some(v) => v,
-                        None => return false,
-                    };
-                    if cid == self.spawned_for_client && seq == self.spawn_seq {
-                        close_self();
-                    }
-                }
-                false
-            }
-            "close_tooltip" => {
-                if self.role == Role::Tooltip {
-                    let (cid, seq) = match parse_close_payload(payload) {
-                        Some(v) => v,
-                        None => return false,
-                    };
-                    if cid == self.spawned_for_client && seq == self.spawn_seq {
-                        close_self();
                     }
                 }
                 false
@@ -763,7 +503,7 @@ impl ZellijPlugin for State {
         }
     }
 
-    fn render(&mut self, _rows: usize, cols: usize) {
+    fn render(&mut self, rows: usize, cols: usize) {
         match self.role {
             Role::Hud => {
                 let c = &self.hud_config;
@@ -803,20 +543,12 @@ impl ZellijPlugin for State {
                 );
             }
             Role::Tooltip => {
-                // On mode change, clear the pane and resize before rendering
-                // so the user sees a blank flash instead of stale keybindings.
-                if self.tooltip_needs_resize {
-                    let is_active = self.own_client_id == self.spawned_for_client;
-                    if is_active && self.has_permission && !self.tabs.is_empty() {
-                        self.tooltip_needs_resize = false;
-                        for _ in 0.._rows {
-                            print!("{}", " ".repeat(cols));
-                        }
-                        self.resize_tooltip_for_mode();
-                        return;
-                    }
+                self.request_tooltip_size(rows, cols);
+                if self.tooltip_is_empty() {
+                    self.render_tooltip_icon();
+                } else {
+                    self.render_tooltip(rows, cols);
                 }
-                self.render_tooltip(_rows, cols);
             }
             Role::Daemon => {}
         }
