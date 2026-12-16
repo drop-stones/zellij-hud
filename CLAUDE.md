@@ -26,18 +26,26 @@ Single WASM binary (`zellij-tile = "0.46.0"`), three roles distinguished by `Rol
 
 ### Source files
 
-- `src/main.rs` — Plugin state, `Role` enum, event handling, role dispatch
-- `src/config.rs` — Configuration parsing, `Color` type, `ThemePalette`, theme presets, `WidgetStyle`, `StyleDefaults`
-- `src/render.rs` — HUD render entry point (`render_format`), `visible_len`
-- `src/spans.rs` — Two-pass rendering: `Span`/`SpanColor` IR, flatten (pass 1), resolve + emit (pass 2)
-- `src/tooltip.rs` — Which-key tooltip rendering
-- `src/tooltip_layout.rs` — Tooltip size and popup corners (pure)
-- `src/decisions.rs` — Popup lifecycle decisions (pure)
-- `src/keybinds.rs` — Keybinding extraction from `ModeInfo`
-- `src/action_types.rs` — `ActionType` categorization for icon colors
+The crate is split into a library (pure logic, host-testable with `cargo test`) and the plugin binary (files that call zellij-tile shim functions, which cannot link on the host).
+
+Binary (`impl State`):
+- `src/main.rs` — Plugin state, event handling, role dispatch, command widget scheduling
 - `src/spawn.rs` — Opening the HUD/Tooltip popups
-- `src/commands.rs` — External command execution (git branch, etc.)
-- `src/datetime.rs` — Date/time formatting
+- `src/render.rs` — HUD render entry point (`render_format`), CWD formatting
+- `src/flatten.rs` — Pass 1 of HUD rendering: format strings and widgets → `Vec<Span>`
+- `src/tooltip.rs` — Which-key tooltip rendering
+
+Library:
+- `src/config/` — Configuration parsing (`HudConfig`), `Color`, `ThemePalette` and theme presets, `WidgetStyle` / `StyleDefaults` style presets
+- `src/spans.rs` — `Span`/`SpanColor` IR, format-string tokenizer, pass 2 (resolve positional colors + emit ANSI)
+- `src/decisions.rs` — Popup lifecycle decisions
+- `src/tooltip_layout.rs` — Tooltip size and popup corners
+- `src/keybinds.rs` — Keybinding extraction from `ModeInfo`
+- `src/action_types.rs` — `ActionType` categorization (sort order, descriptions, icons, icon colors)
+- `src/tabs.rs` — `TabInfo` helpers (visible changes, active tab id)
+- `src/pipe.rs` — Pipe payload parsers
+- `src/commands.rs` — Command widget output, shell escaping
+- `src/input_mode.rs`, `src/role.rs`, `src/text.rs` — `InputMode` parsing, `Role` enum, visible width
 
 ### Roles
 
@@ -58,8 +66,6 @@ Single WASM binary (`zellij-tile = "0.46.0"`), three roles distinguished by `Rol
 - Use `print!()` not `println!()` — println causes blank output
 - Popups are always borderless; the tooltip draws its own frame (height = content + 2 border rows)
 - Position every row explicitly (`\x1b[{row};1H`) instead of relying on auto-wrap: wrapped rows are one logical line that zellij reflows on popup resize, showing garbled content for a frame
-- `Text` API `color_range()` uses **character indices** (`.chars().count()`), not byte indices
-- `print_text(text)` for theme-colored output with `Text::new().opaque()`
 - `Color` enum (`None`, `Rgb`, `EightBit`) with `.fg()` and `.bg()` methods for ANSI escapes
 - Composable widget architecture: all widgets (built-in and user-defined) render through the same uniform pipeline
 - Style presets (`style "simple"` / `"minimal"` / `"powerline"` / `"bubble"` / `"custom"`) control format strings and default text widgets — no rendering branches
@@ -357,8 +363,8 @@ tooltip_border "true"
 
 ### Base mode detection
 
-- Auto-detect from keybindings: count `SwitchToMode` transitions, the most frequent target is the home mode
-- No config key — detection is always automatic
+- Taken from `ModeInfo.base_mode` (zellij's `default_mode`), falling back to `Normal`
+- No config key
 
 ### Theme presets
 
