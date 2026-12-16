@@ -16,7 +16,8 @@ use zellij_hud::pipe::{parse_client_prefixed, parse_cmd_update_payload};
 use zellij_hud::role::Role;
 use zellij_hud::tabs::{active_tab_id, tab_vanished, tabs_changed_visibly};
 use zellij_hud::text::visible_len;
-use zellij_hud::tooltip_layout::{tooltip_popup_size, tooltip_size};
+use zellij_hud::keybinds::{get_actions_for_mode, ModeActions};
+use zellij_hud::tooltip_layout::tooltip_popup_size;
 
 use config::HudConfig;
 
@@ -72,10 +73,6 @@ pub(crate) struct State {
     pub(crate) plugin_config: BTreeMap<String, String>,
     /// Parsed configuration
     pub(crate) hud_config: HudConfig,
-    /// Whether the status bar is enabled
-    pub(crate) enable_status_bar: bool,
-    /// Whether the tooltip is enabled
-    pub(crate) enable_tooltip: bool,
     /// Output from user-defined command widgets, keyed by widget name.
     pub(crate) command_outputs: HashMap<String, CommandOutput>,
     /// Per-command timer counters for interval tracking.
@@ -89,6 +86,9 @@ pub(crate) struct State {
     pub(crate) init_done: bool,
     /// Tooltip-side: last requested popup size (height, width).
     pub(crate) tooltip_popup_size: (usize, usize),
+    /// Tooltip-side: keybindings of the current mode, extracted once per
+    /// mode change instead of on every render.
+    pub(crate) mode_actions: ModeActions,
 }
 
 impl Default for State {
@@ -105,14 +105,13 @@ impl Default for State {
             session_name: String::new(),
             plugin_config: BTreeMap::new(),
             hud_config: HudConfig::default(),
-            enable_status_bar: true,
-            enable_tooltip: true,
             command_outputs: HashMap::new(),
             command_timers: HashMap::new(),
             own_client_id: 0,
             owner_client: 0,
             init_done: false,
             tooltip_popup_size: (0, 0),
+            mode_actions: ModeActions::default(),
         }
     }
 }
@@ -244,10 +243,7 @@ impl State {
     /// right away; zellij drops a render whose size no longer matches and
     /// asks for a fresh one at the new size.
     fn request_tooltip_size(&mut self, rows: usize, cols: usize) {
-        let Some(mi) = &self.mode_info else {
-            return;
-        };
-        let wanted = tooltip_popup_size(mi, self.mode, self.hud_config.tooltip_border);
+        let wanted = tooltip_popup_size(&self.mode_actions, self.hud_config.tooltip_border);
         if (rows, cols) != wanted && self.tooltip_popup_size != wanted {
             self.tooltip_popup_size = wanted;
             let (height, width) = wanted;
@@ -255,11 +251,12 @@ impl State {
         }
     }
 
-    /// Whether the current mode has nothing to list in the tooltip.
-    fn tooltip_is_empty(&self) -> bool {
-        self.mode_info.as_ref().map_or(true, |mi| {
-            tooltip_size(mi, self.mode, self.hud_config.tooltip_border) == (0, 0)
-        })
+    /// Tooltip: re-extract the current mode's keybindings.
+    fn refresh_mode_actions(&mut self) {
+        self.mode_actions = match &self.mode_info {
+            Some(mi) => get_actions_for_mode(mi, self.mode),
+            None => ModeActions::default(),
+        };
     }
 
     /// Tooltip for a mode without bindings: a single cell showing the mode icon.
@@ -268,7 +265,8 @@ impl State {
         let mode_switch = action_types::ActionType::SwitchToMode(self.mode);
         let icon = mode_switch.icon();
         let fg = c.resolve_color_with_accent("accent", &c.palette, self.mode).fg();
-        print!("{fg}{icon}\x1b[0m");
+        let bg = c.resolve_color_with_accent(&c.tooltip_bg, &c.palette, self.mode).bg();
+        print!("{bg}{fg}{icon}\x1b[0m");
     }
 }
 
@@ -327,10 +325,10 @@ impl ZellijPlugin for State {
                 self.plugin_config = configuration;
                 self.apply_system_theme_once();
                 if self.role == Role::Tooltip {
-                    if let Some(mi) = &self.mode_info {
-                        self.tooltip_popup_size =
-                            tooltip_popup_size(mi, self.mode, self.hud_config.tooltip_border);
-                    }
+                    self.refresh_mode_actions();
+                    // Matches the size the Daemon opened us with.
+                    self.tooltip_popup_size =
+                        tooltip_popup_size(&self.mode_actions, self.hud_config.tooltip_border);
                 }
 
                 request_permission(PERMISSIONS);
@@ -342,10 +340,6 @@ impl ZellijPlugin for State {
             }
             Role::Daemon => {
                 self.owner_client = self.own_client_id;
-                self.enable_status_bar =
-                    configuration.get("enable_status_bar").map_or(true, |v| v != "false");
-                self.enable_tooltip =
-                    configuration.get("enable_tooltip").map_or(true, |v| v != "false");
                 self.plugin_config = configuration;
 
                 request_permission(PERMISSIONS);
@@ -427,6 +421,9 @@ impl ZellijPlugin for State {
                             self.mode = mode_info.mode;
                             self.mode_info = Some(mode_info);
                             self.apply_system_theme_once();
+                            if self.role == Role::Tooltip {
+                                self.refresh_mode_actions();
+                            }
                             true
                         }
                     }
@@ -544,7 +541,7 @@ impl ZellijPlugin for State {
             }
             Role::Tooltip => {
                 self.request_tooltip_size(rows, cols);
-                if self.tooltip_is_empty() {
+                if self.mode_actions.is_empty() {
                     self.render_tooltip_icon();
                 } else {
                     self.render_tooltip(rows, cols);

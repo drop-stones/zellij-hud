@@ -4,9 +4,9 @@
 //! mode's actions and a few config values. Splitting these helpers out of
 //! `crate::tooltip` (bin) lets us cover them with host tests.
 
-use zellij_tile::prelude::{InputMode, ModeInfo, PopupCorner};
+use zellij_tile::prelude::PopupCorner;
 
-use crate::keybinds::{get_actions_for_mode, group_common_keys, ModeActions};
+use crate::keybinds::{group_common_keys, ModeActions};
 use crate::text::visible_len;
 
 /// Pane frame overhead: 1 top + 1 bottom border row.
@@ -14,16 +14,17 @@ pub const FRAME_ROWS: usize = 2;
 /// Pane frame overhead: 1 left + 1 right border col.
 pub const FRAME_COLS: usize = 2;
 
-/// Size (height, width) of the tooltip popup for a mode.
+/// Size (height, width) of the tooltip popup for a mode's actions.
 ///
 /// The tooltip stays open for the whole non-base period, text input modes
 /// included (closing and reopening it would flip the popup stacking order
 /// with the HUD). Popups cannot be smaller than one cell, so a mode without
 /// any bindings gets a 1x1 popup (drawn as a mode icon).
-pub fn tooltip_popup_size(mode_info: &ModeInfo, mode: InputMode, border: bool) -> (usize, usize) {
-    match tooltip_size(mode_info, mode, border) {
-        (0, _) | (_, 0) => (1, 1),
-        size => size,
+pub fn tooltip_popup_size(ma: &ModeActions, border: bool) -> (usize, usize) {
+    if ma.is_empty() {
+        (1, 1)
+    } else {
+        tooltip_dimensions(ma, border)
     }
 }
 
@@ -41,16 +42,6 @@ pub fn popup_corners(position: &str) -> (PopupCorner, PopupCorner) {
         "top-left" => (PopupCorner::TopLeft, PopupCorner::BottomLeft),
         _ => (PopupCorner::BottomRight, PopupCorner::BottomRight),
     }
-}
-
-/// Calculate tooltip pane size for a specific mode (content + manual border if enabled).
-/// Returns (0, 0) when the mode has no actions to display.
-pub fn tooltip_size(mode_info: &ModeInfo, mode: InputMode, border: bool) -> (usize, usize) {
-    let ma = get_actions_for_mode(mode_info, mode);
-    if ma.actions.is_empty() && ma.common.is_empty() {
-        return (0, 0);
-    }
-    tooltip_dimensions(&ma, border)
 }
 
 /// Compute (height, width) for a ModeActions including manual border overhead.
@@ -168,22 +159,20 @@ mod tests {
         assert_eq!(w_b, w_no + FRAME_COLS);
     }
 
-    // ---- tooltip_size (integration of get_actions_for_mode + tooltip_dimensions) ----
-
-    #[test]
-    fn tooltip_size_returns_zero_for_mode_with_no_actions() {
-        // Default ModeInfo has no keybinds → empty actions → (0, 0).
-        let mi = ModeInfo::default();
-        assert_eq!(tooltip_size(&mi, InputMode::Normal, true), (0, 0));
-    }
-
     // ---- popup helpers ----
 
     #[test]
     fn tooltip_popup_size_is_one_cell_without_bindings() {
-        // Default ModeInfo has no keybinds at all.
-        let mi = ModeInfo::default();
-        assert_eq!(tooltip_popup_size(&mi, InputMode::Pane, true), (1, 1));
+        assert_eq!(tooltip_popup_size(&ModeActions::default(), true), (1, 1));
+    }
+
+    #[test]
+    fn tooltip_popup_size_matches_dimensions_with_bindings() {
+        let ma = ModeActions {
+            actions: vec![action("h", "left", ActionType::MoveFocusLeft)],
+            common: vec![],
+        };
+        assert_eq!(tooltip_popup_size(&ma, true), tooltip_dimensions(&ma, true));
     }
 
     #[test]

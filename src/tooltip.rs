@@ -1,5 +1,5 @@
 use crate::action_types::ActionType;
-use crate::keybinds::{get_actions_for_mode, group_common_keys};
+use crate::keybinds::group_common_keys;
 use crate::State;
 use zellij_hud::text::visible_len;
 use zellij_hud::tooltip_layout::{FRAME_COLS, FRAME_ROWS};
@@ -8,18 +8,7 @@ impl State {
     /// Render vertical which-key style tooltip.
     /// The popup is sized to match the content — no leading/trailing blank rows needed.
     pub(crate) fn render_tooltip(&self, rows: usize, cols: usize) {
-        let mode_info = match &self.mode_info {
-            Some(m) => m,
-            None => {
-                for row in 0..rows {
-                    goto_row(row);
-                    print!("{}", " ".repeat(cols));
-                }
-                return;
-            }
-        };
-
-        let ma = get_actions_for_mode(mode_info, self.mode);
+        let ma = &self.mode_actions;
         let c = &self.hud_config;
         let border = c.tooltip_border;
 
@@ -33,7 +22,10 @@ impl State {
             }
             return;
         }
-        let reset = "\x1b[0m";
+        // Every reset re-applies the tooltip background, so padding and the
+        // gaps between colored segments keep it too (empty = terminal default).
+        let bg = c.resolve_color_with_accent(&c.tooltip_bg, &c.palette, self.mode).bg();
+        let reset = format!("\x1b[0m{bg}");
 
         let key_color  = c.resolve_color_with_accent(&c.tooltip_key_color,   &c.palette, self.mode).fg();
         let sep_color  = c.resolve_color_with_accent(&c.tooltip_separator_color, &c.palette, self.mode).fg();
@@ -55,6 +47,7 @@ impl State {
         let mut line = 0;
         let mut next_row = || {
             goto_row(line);
+            print!("{bg}");
             line += 1;
         };
 
@@ -148,6 +141,7 @@ impl State {
             next_row();
             print!("{bdr_color}└{}┘{reset}", "─".repeat(cols.saturating_sub(2)));
         }
+        print!("\x1b[0m");
     }
 }
 

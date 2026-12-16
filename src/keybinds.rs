@@ -20,9 +20,17 @@ pub struct CommonKey {
 }
 
 /// Result of keybinding extraction: mode-specific actions + common keys.
+#[derive(Default)]
 pub struct ModeActions {
     pub actions: Vec<KeyAction>,
     pub common: Vec<CommonKey>,
+}
+
+impl ModeActions {
+    /// Nothing to list in the tooltip.
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.common.is_empty()
+    }
 }
 
 /// Text-input modes excluded from shared-key detection

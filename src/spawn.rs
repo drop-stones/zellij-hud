@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use zellij_tile::prelude::*;
 
+use zellij_hud::keybinds::get_actions_for_mode;
 use zellij_hud::tooltip_layout::{popup_corners, tooltip_popup_size};
 use crate::{
     State, CONFIG_INITIAL_MODE_INFO, CONFIG_INITIAL_TABS, CONFIG_IS_HUD, CONFIG_IS_TOOLTIP,
@@ -31,9 +32,9 @@ impl State {
         };
         let (tooltip_corner, hud_corner) = popup_corners(&self.hud_config.tooltip_position);
 
-        if self.enable_tooltip {
-            let (height, width) =
-                tooltip_popup_size(mode_info, self.mode, self.hud_config.tooltip_border);
+        if self.hud_config.enable_tooltip {
+            let actions = get_actions_for_mode(mode_info, self.mode);
+            let (height, width) = tooltip_popup_size(&actions, self.hud_config.tooltip_border);
             open_plugin_popup_with_options(
                 POPUP_PLUGIN_ALIAS,
                 self.popup_config(CONFIG_IS_TOOLTIP),
@@ -44,7 +45,7 @@ impl State {
                 popup_options(tooltip_corner),
             );
         }
-        if self.enable_status_bar {
+        if self.hud_config.enable_status_bar {
             let mut config = self.popup_config(CONFIG_IS_HUD);
             // Include latest command widget results so the HUD renders complete.
             for (name, output) in &self.command_outputs {
