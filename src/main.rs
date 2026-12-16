@@ -268,7 +268,8 @@ impl State {
         let mode_switch = action_types::ActionType::SwitchToMode(self.mode);
         let icon = mode_switch.icon();
         let fg = c.resolve_color_with_accent("accent", &c.palette, self.mode).fg();
-        print!("{fg}{icon}\x1b[0m");
+        let bg = c.resolve_color_with_accent(&c.tooltip_bg, &c.palette, self.mode).bg();
+        print!("{bg}{fg}{icon}\x1b[0m");
     }
 }
 
