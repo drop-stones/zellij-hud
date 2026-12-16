@@ -40,8 +40,9 @@ Why popups: `show_self(true)` steals focus, and floating panes belong to one tab
 The crate is split into a library (pure logic, host-testable) and the plugin binary (code calling zellij-tile shim functions, which cannot link on the host).
 
 Binary (`impl State`):
-- `src/main.rs` — Plugin state, event handling, role dispatch, command widget scheduling
-- `src/spawn.rs` — Opening the HUD/Tooltip popups
+- `src/main.rs` — `State` (fields grouped by role), shared helpers, `ZellijPlugin` impl dispatching to the role modules
+- `src/daemon.rs` — Daemon role: opening the popups, reopening after a closed tab, command widgets, CWD polling, pipe forwarding
+- `src/popup.rs` — HUD/Tooltip roles: seeding from config, following the owner's mode, HUD row layout, tooltip sizing
 - `src/render.rs` — HUD render entry point (`render_format`), CWD formatting
 - `src/flatten.rs` — Pass 1 of HUD rendering: format strings and widgets → `Vec<Span>`
 - `src/tooltip.rs` — Which-key tooltip rendering
