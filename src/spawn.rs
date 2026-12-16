@@ -1,173 +1,89 @@
+use std::collections::BTreeMap;
+
 use zellij_tile::prelude::*;
 
-use zellij_hud::tooltip_layout::tooltip_size;
-use crate::{State, CONFIG_IS_HUD, CONFIG_IS_TOOLTIP, CONFIG_SPAWNED_FOR_CLIENT, CONFIG_SPAWN_SEQ};
+use zellij_hud::tooltip_layout::{popup_corners, tooltip_popup_size};
+use crate::{
+    State, CONFIG_INITIAL_MODE_INFO, CONFIG_INITIAL_TABS, CONFIG_IS_HUD, CONFIG_IS_TOOLTIP,
+    CONFIG_OWNER_CLIENT,
+};
+
+/// Plugin alias the popups are opened with.
+///
+/// `open_plugin_popup` does not resolve `zellij:OWN_URL`, so the Daemon opens
+/// its own plugin through the alias users define in their `plugins` block
+/// (`zellij-hud location="..."`) and load via `load_plugins { "zellij-hud" }`.
+pub(crate) const POPUP_PLUGIN_ALIAS: &str = "zellij-hud";
+
+/// Requested HUD width; zellij clamps it to the full viewport width.
+const HUD_WIDTH: usize = 10_000;
 
 impl State {
-    /// Allocate the next per-spawn sequence number.
-    fn next_seq(&mut self) -> u32 {
-        self.next_spawn_seq = self.next_spawn_seq.wrapping_add(1);
-        self.next_spawn_seq
+    /// Open the HUD and Tooltip as info popups (unfocused, visible only to
+    /// this client, carried along by zellij on tab switches).
+    ///
+    /// The tooltip is opened first: popups sharing a corner stack with the
+    /// most recently opened one nearest the corner, which keeps the HUD on
+    /// the bottom row with the tooltip right above it.
+    pub(crate) fn open_popups(&mut self) {
+        let Some(mode_info) = &self.mode_info else {
+            return;
+        };
+        let (tooltip_corner, hud_corner) = popup_corners(&self.hud_config.tooltip_position);
+
+        if self.enable_tooltip {
+            let (height, width) =
+                tooltip_popup_size(mode_info, self.mode, self.hud_config.tooltip_border);
+            open_plugin_popup_with_options(
+                POPUP_PLUGIN_ALIAS,
+                self.popup_config(CONFIG_IS_TOOLTIP),
+                0,
+                0,
+                width,
+                height,
+                popup_options(tooltip_corner),
+            );
+        }
+        if self.enable_status_bar {
+            let mut config = self.popup_config(CONFIG_IS_HUD);
+            // Include latest command widget results so the HUD renders complete.
+            for (name, output) in &self.command_outputs {
+                if output.exit_code == 0 && !output.stdout.is_empty() {
+                    config.insert(format!("cmd_result_{}", name), output.stdout.clone());
+                }
+            }
+            open_plugin_popup_with_options(
+                POPUP_PLUGIN_ALIAS,
+                config,
+                0,
+                0,
+                HUD_WIDTH,
+                1,
+                popup_options(hud_corner),
+            );
+        }
+        self.popups_open = true;
     }
 
-    pub(crate) fn spawn_hud(&mut self) {
-        if self.hud_is_open {
-            return;
-        }
-        let seq = self.next_seq();
-        self.current_hud_seq = seq;
-        let initial_tab = self.tabs.iter().position(|t| t.active).map(|i| i + 1).unwrap_or(1);
+    /// Configuration for a popup: the user's config plus the role flag and
+    /// a snapshot of the Daemon's state.
+    fn popup_config(&self, role_key: &str) -> BTreeMap<String, String> {
         let mut config = self.plugin_config.clone();
-        config.insert(CONFIG_IS_HUD.to_string(), "true".to_string());
-        config.insert(
-            CONFIG_SPAWNED_FOR_CLIENT.to_string(),
-            self.own_client_id.to_string(),
-        );
-        config.insert(CONFIG_SPAWN_SEQ.to_string(), seq.to_string());
-        config.insert("initial_tab".to_string(), initial_tab.to_string());
+        config.insert(role_key.to_string(), "true".to_string());
+        config.insert(CONFIG_OWNER_CLIENT.to_string(), self.own_client_id.to_string());
         config.insert("initial_mode".to_string(), format!("{:?}", self.mode));
         config.insert("session_name".to_string(), self.session_name.clone());
         config.insert("initial_cwd".to_string(), self.cwd.to_string_lossy().to_string());
-
-        // Include latest command widget results so HUD can render immediately.
-        for (name, output) in &self.command_outputs {
-            if output.exit_code == 0 && !output.stdout.is_empty() {
-                config.insert(format!("cmd_result_{}", name), output.stdout.clone());
-            }
+        if let Some(json) = self.mode_info.as_ref().and_then(|mi| serde_json::to_string(mi).ok()) {
+            config.insert(CONFIG_INITIAL_MODE_INFO.to_string(), json);
         }
-
-        let msg = MessageToPlugin::new("spawn_hud")
-            .with_plugin_url("zellij:OWN_URL")
-            .with_plugin_config(config)
-            .with_floating_pane_coordinates(self.hud_coordinates())
-            .new_plugin_instance_should_have_pane_title(String::new());
-
-        pipe_message_to_plugin(msg);
-        self.hud_is_open = true;
-    }
-
-    /// Spawn a tooltip pane sized for the given active mode.
-    /// The tooltip will resize itself dynamically on mode changes.
-    pub(crate) fn spawn_tooltip(&mut self, active_mode: InputMode) {
-        if self.tooltip_is_open {
-            return;
+        if let Ok(json) = serde_json::to_string(&self.tabs) {
+            config.insert(CONFIG_INITIAL_TABS.to_string(), json);
         }
-
-        let border = self.hud_config.tooltip_border;
-        let (tt_rows, tt_cols) = match &self.mode_info {
-            Some(mi) => tooltip_size(mi, active_mode, border),
-            None => return,
-        };
-        if tt_rows == 0 || tt_cols == 0 {
-            return;
-        }
-
-        let seq = self.next_seq();
-        self.current_tooltip_seq = seq;
-        let initial_tab = self.tabs.iter().position(|t| t.active).map(|i| i + 1).unwrap_or(1);
-        let mut config = self.plugin_config.clone();
-        config.insert(CONFIG_IS_TOOLTIP.to_string(), "true".to_string());
-        config.insert(
-            CONFIG_SPAWNED_FOR_CLIENT.to_string(),
-            self.own_client_id.to_string(),
-        );
-        config.insert(CONFIG_SPAWN_SEQ.to_string(), seq.to_string());
-        config.insert("initial_tab".to_string(), initial_tab.to_string());
-        config.insert("initial_mode".to_string(), format!("{:?}", self.mode));
-        config.insert("session_name".to_string(), self.session_name.clone());
-
-        let msg = MessageToPlugin::new("spawn_tooltip")
-            .with_plugin_url("zellij:OWN_URL")
-            .with_plugin_config(config)
-            .with_floating_pane_coordinates(
-                self.tooltip_coordinates(tt_rows, tt_cols),
-            )
-            .new_plugin_instance_should_have_pane_title(String::new());
-
-        pipe_message_to_plugin(msg);
-        self.tooltip_is_open = true;
+        config
     }
+}
 
-    /// Send a targeted close signal for the currently-open HUD instance.
-    /// Payload: "client_id:seq". The seq filter rejects stale messages
-    /// addressed to a previous HUD instance.
-    pub(crate) fn close_hud_via_pipe(&self) {
-        pipe_message_to_plugin(
-            MessageToPlugin::new("close_hud")
-                .with_payload(format!("{}:{}", self.own_client_id, self.current_hud_seq)),
-        );
-    }
-
-    /// Send a targeted close signal for the currently-open Tooltip instance.
-    pub(crate) fn close_tooltip_via_pipe(&self) {
-        pipe_message_to_plugin(
-            MessageToPlugin::new("close_tooltip")
-                .with_payload(format!("{}:{}", self.own_client_id, self.current_tooltip_seq)),
-        );
-    }
-
-    pub(crate) fn hud_coordinates(&self) -> FloatingPaneCoordinates {
-        let (rows, cols) = self.display_area();
-
-        let height = 1;
-        let y = rows.saturating_sub(height);
-
-        FloatingPaneCoordinates::new(
-            Some("0".to_string()),
-            Some(format!("{}", y)),
-            Some(format!("{}", cols)),
-            Some(format!("{}", height)),
-            Some(true),
-            Some(true),
-        )
-        .unwrap_or_default()
-    }
-
-    fn tooltip_coordinates(
-        &self,
-        tt_rows: usize,
-        tt_cols: usize,
-    ) -> FloatingPaneCoordinates {
-        let (rows, cols) = self.display_area();
-        let position = &self.hud_config.tooltip_position;
-
-        let hud_height = if self.enable_status_bar { 1 } else { 0 };
-        let width = tt_cols.min(cols);
-        let height = tt_rows.min(rows.saturating_sub(hud_height));
-
-        let (x, y) = match position.as_str() {
-            "bottom-left" => {
-                (0, rows.saturating_sub(hud_height + height))
-            }
-            "top-right" => {
-                (cols.saturating_sub(width), 0)
-            }
-            "top-left" => {
-                (0, 0)
-            }
-            // "bottom-right" (default)
-            _ => {
-                (cols.saturating_sub(width), rows.saturating_sub(hud_height + height))
-            }
-        };
-
-        // Always borderless: border is drawn manually inside render_tooltip().
-        FloatingPaneCoordinates::new(
-            Some(format!("{}", x)),
-            Some(format!("{}", y)),
-            Some(format!("{}", width)),
-            Some(format!("{}", height)),
-            Some(true),
-            Some(true),
-        )
-        .unwrap_or_default()
-    }
-
-    fn display_area(&self) -> (usize, usize) {
-        self.tabs
-            .iter()
-            .find(|t| t.active)
-            .map(|t| (t.display_area_rows, t.display_area_columns))
-            .unwrap_or((24, 80))
-    }
+fn popup_options(corner: PopupCorner) -> PopupOptions {
+    PopupOptions::default().focused(false).corner(corner)
 }

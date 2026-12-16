@@ -1,6 +1,6 @@
 # zellij-hud
 
-On-demand floating status bar + which-key tooltip for zellij. Hidden in base mode (zero footprint), appears as floating panes on mode change.
+On-demand status bar + which-key tooltip for zellij. Hidden in base mode (zero footprint), appears as info popups on mode change.
 
 ## Language
 
@@ -13,10 +13,15 @@ On-demand floating status bar + which-key tooltip for zellij. Hidden in base mod
 nix develop -c cargo build --release --target wasm32-wasip1
 ```
 
-Load via command (NOT layout — layout causes "Compiling WASM" hang):
-```sh
-zellij plugin -- file:~/repos/zellij/zellij-hud/target/wasm32-wasip1/release/zellij-hud.wasm
+Load through a config alias named `zellij-hud` (the Daemon opens its popups by that alias, so `zellij plugin -- file:...` cannot open them):
+```kdl
+plugins {
+    zellij-hud location="file:/path/to/zellij-hud/target/wasm32-wasip1/release/zellij-hud.wasm"
+}
+load_plugins { "zellij-hud" }
 ```
+
+Test in a separate session with such a config (`zellij --config-dir <dir> -s hud-test`). After rebuilding, `zellij kill-session hud-test` and start it again.
 
 ## Architecture: Daemon + HUD + Tooltip
 
@@ -28,31 +33,34 @@ Single WASM binary (`zellij-tile = "0.46.0"`), three roles distinguished by `Rol
 - `src/config.rs` — Configuration parsing, `Color` type, `ThemePalette`, theme presets, `WidgetStyle`, `StyleDefaults`
 - `src/render.rs` — HUD render entry point (`render_format`), `visible_len`
 - `src/spans.rs` — Two-pass rendering: `Span`/`SpanColor` IR, flatten (pass 1), resolve + emit (pass 2)
-- `src/tooltip.rs` — Which-key tooltip rendering, dynamic resize
+- `src/tooltip.rs` — Which-key tooltip rendering
+- `src/tooltip_layout.rs` — Tooltip size and popup corners (pure)
+- `src/decisions.rs` — Popup lifecycle decisions (pure)
 - `src/keybinds.rs` — Keybinding extraction from `ModeInfo`
 - `src/action_types.rs` — `ActionType` categorization for icon colors
-- `src/spawn.rs` — HUD/Tooltip spawning via `pipe_message_to_plugin`
+- `src/spawn.rs` — Opening the HUD/Tooltip popups
 - `src/commands.rs` — External command execution (git branch, etc.)
 - `src/datetime.rs` — Date/time formatting
 
 ### Roles
 
-1. **Daemon**: Loaded by user, hides itself. Spawns HUD and Tooltip on non-base mode.
-2. **HUD**: Floating status bar (session, mode, datetime). Closes itself on base mode.
-3. **Tooltip**: Floating which-key keybinding hints. Dynamically resizes. Closes on base mode.
+1. **Daemon**: Loaded via `load_plugins` (zellij runs one instance per client). Opens the HUD and Tooltip popups when its client enters a non-base mode; runs command widgets and forwards results/CWD to the HUD via pipe.
+2. **HUD**: Info popup rendering the status bar on the bottom row. Closes itself on base mode.
+3. **Tooltip**: Info popup rendering which-key keybinding hints right above the HUD. Resizes itself per mode, stays open in text input modes, closes itself on base mode.
 
 ### Why this pattern?
 
 - `show_self(true)` steals focus — unusable for passive display
-- `hide_self()` blocks event delivery — daemon must be separate from HUD
-- `pipe_message_to_plugin` with `zellij:OWN_URL` spawns new instance without stealing focus
+- Floating panes belong to one tab: they had to move themselves after every tab switch, which flickered and could lose the HUD
+- Info popups (`open_plugin_popup_with_options` with `PopupOptions { focused: false, corner }`, zellij 0.46+) never take focus, are visible only to the opening client, and are carried to the new tab by the server
 
 ## Key Technical Notes
 
 ### Rendering
 
 - Use `print!()` not `println!()` — println causes blank output
-- HUD is borderless (height=1); tooltip keeps frame (height = content + 2 border rows)
+- Popups are always borderless; the tooltip draws its own frame (height = content + 2 border rows)
+- Position every row explicitly (`\x1b[{row};1H`) instead of relying on auto-wrap: wrapped rows are one logical line that zellij reflows on popup resize, showing garbled content for a frame
 - `Text` API `color_range()` uses **character indices** (`.chars().count()`), not byte indices
 - `print_text(text)` for theme-colored output with `Text::new().opaque()`
 - `Color` enum (`None`, `Rgb`, `EightBit`) with `.fg()` and `.bg()` methods for ANSI escapes
@@ -64,26 +72,27 @@ Single WASM binary (`zellij-tile = "0.46.0"`), three roles distinguished by `Rol
 - Tabs emit zero-width bar_bg anchor spans so positional refs resolve correctly at tab entry/exit boundaries
 - `format_center` uses absolute centering: left_gap/right_gap computed to place center content at exact midpoint of the bar
 
-### Tab following
+### Popups
 
+- `open_plugin_popup` does not resolve `zellij:OWN_URL`: the Daemon opens popups by the alias `zellij-hud`
+- Popups in the same corner stack, the most recently opened nearest the corner; different corners can overlap. The Daemon opens the tooltip first, then the HUD, in the same bottom corner (`popup_corners`); top tooltips use the opposite edge
+- The tooltip never closes while the HUD is up: reopening it would flip the stacking order (a restack via close/reopen flickers). Popups cannot be smaller than 1x1
+- Closing the active tab destroys its popups without notification: the Daemon reopens them when the previously active `tab_id` vanishes from `TabUpdate`
+- Permissions are per instance: popups must call `request_permission` too (granted silently from the cache), or their events are denied
+- zellij clones popup instances for every client: only the owner client's instance (config `owner_client`) reacts, or another client's base mode would close the owner's popup
+- Popups seed their state from config (`initial_mode_info`, `initial_tabs`, `cmd_result_*`) since early events may arrive before the permission grant
+- Tooltip resizes from `render()` (compare actual vs wanted size, request once) and skips duplicate ModeUpdates, like zellij's own mode-hints popup
 - `get_plugin_ids()` is synchronous — call in `load()`
-- Use `tabs.iter().position(|t| t.active)` (iterator position, NOT `TabInfo.position` field)
-- `break_panes_to_tab_with_index` moves HUD to active tab
+- Debugging: `zellij action dismiss-info-popups` clears stuck popups; plugin `eprintln!` goes to `/tmp/zellij-<uid>/zellij-log/zellij.log`
 
 ### Timer
 
 - `set_timeout(1.0)` + `Event::Timer(_)` for 1-second clock updates
 - `std::time::SystemTime::now()` works in wasm32-wasip1
 
-### Frame
-
-- `rename_plugin_pane(id, "")` clears frame title
-- `FloatingPaneCoordinates::new()` 6th arg `borderless: Option<bool>` — HUD uses `Some(true)`, tooltip uses `None`
-- `set_pane_borderless(pane_id, borderless)` available for runtime control
-
 ### Permissions
 
-- Daemon/HUD both need: `ReadApplicationState`, `ChangeApplicationState`, `MessageAndLaunchOtherPlugins`, `RunCommands`
+- All roles request the same set: `ReadApplicationState`, `ChangeApplicationState` (open/resize popups), `MessageAndLaunchOtherPlugins` (pipes), `RunCommands`
 
 ## Configuration Spec
 
@@ -384,11 +393,23 @@ System theme: `fg` = `text_unselected.base`, `bg` = `text_unselected.background`
 
 ## Upstream proposals (zellij)
 
-### `pipe_message_to_plugin` spawn target tab
+### `zellij:OWN_URL` for popups
 
-`pipe_message_to_plugin` with `zellij:OWN_URL` always places the new pane on the **first connected client's active tab** (`cli_client_id = None` in the internal flow). This causes a brief flash on wrong tabs in multi-client scenarios, because the plugin must `break_panes_to_tab_with_index` after spawn to move it.
+`open_plugin_popup` passes the URL straight to `RunPluginOrAlias::from_url`, while `load_new_plugin` and `pipe_message_to_plugin` resolve `zellij:OWN_URL` to the plugin's own location. zellij-hud therefore opens its popups by the fixed alias `zellij-hud`, which users must define with that name.
 
-**Proposal**: Add a target tab field to `MessageToPlugin` (e.g. `new_plugin_instance_should_open_in_tab(tab_index)`) so plugins can specify the destination tab at spawn time, avoiding the post-spawn move and the flash.
+**Proposal**: Resolve `zellij:OWN_URL` in `open_plugin_popup` too.
+
+### Temporarily hide an info popup
+
+A popup is held back only until its first render; afterwards it occupies at least 1x1. The tooltip cannot disappear in text input modes without closing, and closing/reopening flips the corner stacking order with the HUD.
+
+**Proposal**: An API to hide/show an info popup while keeping its place in the stack (e.g. re-entering the held-back state).
+
+### Atomic popup resize + render
+
+`set_popup_size` and the plugin's render reach the screen separately: the screen draws a frame with the old content at the new size before the fresh render arrives, so resizing popups (the tooltip on mode changes) briefly shows an intermediate state.
+
+**Proposal**: Apply a popup resize together with the plugin's first render at the new size (keep the old geometry until then).
 
 ### ~~Per-pane borderless floating panes~~ (resolved in v0.44.0)
 

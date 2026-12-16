@@ -1,8 +1,8 @@
 # ◨ zellij-hud
 
-On-demand floating status bar and which-key tooltip for [zellij](https://zellij.dev/).
+On-demand status bar and which-key tooltip for [zellij](https://zellij.dev/).
 
-Hidden in your base mode (zero footprint), appears as floating panes when you switch modes.
+Hidden in your base mode (zero footprint), appears as popups when you switch modes.
 
 ![demo](https://raw.githubusercontent.com/wiki/drop-stones/zellij-hud/demo/demo.gif)
 
@@ -24,7 +24,7 @@ Hidden in your base mode (zero footprint), appears as floating panes when you sw
 
 ## Features
 
-- **Floating status bar** — session name, mode indicator, tabs, CWD, git branch, date/time, memory usage
+- **Status bar** — session name, mode indicator, tabs, CWD, git branch, date/time, memory usage
 - **Which-key tooltip** — context-aware keybinding hints that auto-resize per mode
 - **4 style presets** — simple, minimal, powerline, bubble — or build your own with composable widgets
 - **5 theme presets** — system (auto), tokyonight, catppuccin-mocha, nord, gruvbox-dark
@@ -55,6 +55,9 @@ load_plugins {
 
 `plugins` defines the plugin alias with its location and configuration. `load_plugins` loads it on startup. Zellij downloads the plugin on first use and caches it.
 
+> [!IMPORTANT]
+> Keep the alias name `zellij-hud`: the plugin opens its status bar and tooltip popups through this alias.
+
 ## Permissions
 
 On first load, zellij will prompt you to grant the following permissions:
@@ -62,8 +65,8 @@ On first load, zellij will prompt you to grant the following permissions:
 | Permission | Reason |
 |---|---|
 | ReadApplicationState | Subscribe to mode changes and tab updates |
-| ChangeApplicationState | Manage floating panes (spawn, close, resize, move across tabs) |
-| MessageAndLaunchOtherPlugins | Spawn HUD and Tooltip pane instances |
+| ChangeApplicationState | Open and resize the status bar and tooltip popups |
+| MessageAndLaunchOtherPlugins | Forward command widget results and the CWD to the status bar |
 | RunCommands | Execute command widgets (`date`, `free`, `git branch`, etc.) |
 
 ## Configuration
@@ -84,6 +87,16 @@ load_plugins {
 ```
 
 See [`examples/`](examples/) for fully explicit config files for each style.
+
+### Zellij's built-in mode hints
+
+When some bars are hidden with `hide-bars`, zellij shows its own keybinding popup in the bottom-right corner, which stacks with zellij-hud's tooltip. To use only zellij-hud's tooltip, disable it in your zellij config:
+
+```kdl
+mode_hints_when_bars_hidden false
+```
+
+To keep zellij's hints instead, set `enable_tooltip "false"` to use zellij-hud as a status bar only.
 
 ### Further reading
 
