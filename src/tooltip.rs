@@ -15,7 +15,8 @@ impl State {
         let mode_info = match &self.mode_info {
             Some(m) => m,
             None => {
-                for _ in 0..rows {
+                for row in 0..rows {
+                    goto_row(row);
                     print!("{}", " ".repeat(cols));
                 }
                 return;
@@ -30,7 +31,8 @@ impl State {
         let min_rows = if border { FRAME_ROWS + 1 } else { 1 };
         let min_cols = if border { FRAME_COLS + 1 } else { 1 };
         if rows < min_rows || cols < min_cols {
-            for _ in 0..rows {
+            for row in 0..rows {
+                goto_row(row);
                 print!("{}", " ".repeat(cols));
             }
             return;
@@ -49,6 +51,16 @@ impl State {
         let inner_main = rows.saturating_sub(if border { FRAME_ROWS } else { 0 })
                               .saturating_sub(if has_common { 1 } else { 0 });
         let key_width  = ma.actions.iter().map(|a| a.key.len()).max().unwrap_or(0);
+
+        // Each row starts with an explicit cursor move instead of relying on
+        // auto-wrap at the pane width: wrapped rows form one logical line that
+        // zellij reflows when the popup is resized, showing the old content
+        // garbled for a frame before the fresh render arrives.
+        let mut line = 0;
+        let mut next_row = || {
+            goto_row(line);
+            line += 1;
+        };
 
         // ── Top border ────────────────────────────────────────────────────────
         if border {
@@ -71,6 +83,7 @@ impl State {
                     format!("─ {} {}", title, "─".repeat(inner_w - needed))
                 }
             };
+            next_row();
             print!("{bdr_color}┌{dash_fill}┐{reset}");
         }
 
@@ -94,6 +107,7 @@ impl State {
             );
             let cv = visible_len(&content);
             let pad = inner_cols.saturating_sub(cv);
+            next_row();
             if border {
                 print!("{bdr_color}│{reset}{content}{}{bdr_color}│{reset}", " ".repeat(pad));
             } else {
@@ -103,6 +117,7 @@ impl State {
         }
         // Fill any remaining content rows (e.g. pane slightly larger than content)
         while row < inner_main {
+            next_row();
             if border {
                 print!("{bdr_color}│{reset}{}{bdr_color}│{reset}", " ".repeat(inner_cols));
             } else {
@@ -123,6 +138,7 @@ impl State {
             let cv = visible_len(&content);
             let lpad = inner_cols.saturating_sub(cv) / 2;
             let rpad = inner_cols.saturating_sub(cv + lpad);
+            next_row();
             if border {
                 print!("{bdr_color}│{reset}{}{content}{}{bdr_color}│{reset}",
                     " ".repeat(lpad), " ".repeat(rpad));
@@ -133,6 +149,7 @@ impl State {
 
         // ── Bottom border ─────────────────────────────────────────────────────
         if border {
+            next_row();
             print!("{bdr_color}└{}┘{reset}", "─".repeat(cols.saturating_sub(2)));
         }
     }
@@ -214,3 +231,7 @@ fn tooltip_coordinates_at_size(
     .unwrap_or_default()
 }
 
+/// Move the cursor to the start of `row` (0-based) in the plugin's pane.
+fn goto_row(row: usize) {
+    print!("\x1b[{};1H", row + 1);
+}
