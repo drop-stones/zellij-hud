@@ -31,7 +31,7 @@ impl State {
         };
         let (tooltip_corner, hud_corner) = popup_corners(&self.hud_config.tooltip_position);
 
-        if self.enable_tooltip {
+        if self.hud_config.enable_tooltip {
             let (height, width) =
                 tooltip_popup_size(mode_info, self.mode, self.hud_config.tooltip_border);
             open_plugin_popup_with_options(
@@ -44,7 +44,7 @@ impl State {
                 popup_options(tooltip_corner),
             );
         }
-        if self.enable_status_bar {
+        if self.hud_config.enable_status_bar {
             let mut config = self.popup_config(CONFIG_IS_HUD);
             // Include latest command widget results so the HUD renders complete.
             for (name, output) in &self.command_outputs {

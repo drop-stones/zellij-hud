@@ -72,10 +72,6 @@ pub(crate) struct State {
     pub(crate) plugin_config: BTreeMap<String, String>,
     /// Parsed configuration
     pub(crate) hud_config: HudConfig,
-    /// Whether the status bar is enabled
-    pub(crate) enable_status_bar: bool,
-    /// Whether the tooltip is enabled
-    pub(crate) enable_tooltip: bool,
     /// Output from user-defined command widgets, keyed by widget name.
     pub(crate) command_outputs: HashMap<String, CommandOutput>,
     /// Per-command timer counters for interval tracking.
@@ -105,8 +101,6 @@ impl Default for State {
             session_name: String::new(),
             plugin_config: BTreeMap::new(),
             hud_config: HudConfig::default(),
-            enable_status_bar: true,
-            enable_tooltip: true,
             command_outputs: HashMap::new(),
             command_timers: HashMap::new(),
             own_client_id: 0,
@@ -343,10 +337,6 @@ impl ZellijPlugin for State {
             }
             Role::Daemon => {
                 self.owner_client = self.own_client_id;
-                self.enable_status_bar =
-                    configuration.get("enable_status_bar").map_or(true, |v| v != "false");
-                self.enable_tooltip =
-                    configuration.get("enable_tooltip").map_or(true, |v| v != "false");
                 self.plugin_config = configuration;
 
                 request_permission(PERMISSIONS);
