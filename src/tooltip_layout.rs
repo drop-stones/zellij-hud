@@ -6,7 +6,7 @@
 //! them with host tests; the bin-side wrapper stitches in zellij-tile shim
 //! types (`TabInfo`, `FloatingPaneCoordinates`) and shim calls.
 
-use zellij_tile::prelude::{InputMode, ModeInfo};
+use zellij_tile::prelude::{InputMode, ModeInfo, PopupCorner};
 
 use crate::keybinds::{get_actions_for_mode, group_common_keys, ModeActions};
 use crate::text::visible_len;
@@ -29,6 +29,35 @@ pub fn is_tooltip_hidden_mode(mode: InputMode, base_mode: InputMode) -> bool {
                 | InputMode::RenameSession
                 | InputMode::EnterSearch
         )
+}
+
+/// Size (height, width) of the tooltip popup for a mode.
+///
+/// The tooltip stays open for the whole non-base period, text input modes
+/// included (closing and reopening it would flip the popup stacking order
+/// with the HUD). Popups cannot be smaller than one cell, so a mode without
+/// any bindings gets a 1x1 popup (drawn as a mode icon).
+pub fn tooltip_popup_size(mode_info: &ModeInfo, mode: InputMode, border: bool) -> (usize, usize) {
+    match tooltip_size(mode_info, mode, border) {
+        (0, _) | (_, 0) => (1, 1),
+        size => size,
+    }
+}
+
+/// Popup corners for (tooltip, HUD) given `tooltip_position`.
+///
+/// The HUD is always the bottom row. Popups in the same corner stack, with
+/// the most recently opened one nearest the corner; popups in different
+/// corners can overlap. So a bottom tooltip shares the HUD's corner (opened
+/// first, it stacks right above the HUD), and a top tooltip leaves the HUD
+/// in the bottom corner on the same side.
+pub fn popup_corners(position: &str) -> (PopupCorner, PopupCorner) {
+    match position {
+        "bottom-left" => (PopupCorner::BottomLeft, PopupCorner::BottomLeft),
+        "top-right" => (PopupCorner::TopRight, PopupCorner::BottomRight),
+        "top-left" => (PopupCorner::TopLeft, PopupCorner::BottomLeft),
+        _ => (PopupCorner::BottomRight, PopupCorner::BottomRight),
+    }
 }
 
 /// Calculate tooltip pane size for a specific mode (content + manual border if enabled).
@@ -295,6 +324,44 @@ mod tests {
                 "expected {mode:?} to be visible",
             );
         }
+    }
+
+    // ---- popup helpers ----
+
+    #[test]
+    fn tooltip_popup_size_is_one_cell_without_bindings() {
+        // Default ModeInfo has no keybinds at all.
+        let mi = ModeInfo::default();
+        assert_eq!(tooltip_popup_size(&mi, InputMode::Pane, true), (1, 1));
+    }
+
+    #[test]
+    fn popup_corners_keep_bottom_tooltip_in_hud_corner() {
+        assert_eq!(
+            popup_corners("bottom-right"),
+            (PopupCorner::BottomRight, PopupCorner::BottomRight)
+        );
+        assert_eq!(
+            popup_corners("bottom-left"),
+            (PopupCorner::BottomLeft, PopupCorner::BottomLeft)
+        );
+        // Unknown values fall back to bottom-right.
+        assert_eq!(
+            popup_corners("middle"),
+            (PopupCorner::BottomRight, PopupCorner::BottomRight)
+        );
+    }
+
+    #[test]
+    fn popup_corners_put_top_tooltip_away_from_hud() {
+        assert_eq!(
+            popup_corners("top-right"),
+            (PopupCorner::TopRight, PopupCorner::BottomRight)
+        );
+        assert_eq!(
+            popup_corners("top-left"),
+            (PopupCorner::TopLeft, PopupCorner::BottomLeft)
+        );
     }
 
     #[test]

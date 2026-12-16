@@ -20,6 +20,22 @@ pub fn tabs_changed_visibly(old: &[TabInfo], new: &[TabInfo]) -> bool {
     })
 }
 
+/// `tab_id` of the active tab, if any.
+pub fn active_tab_id(tabs: &[TabInfo]) -> Option<usize> {
+    tabs.iter().find(|t| t.active).map(|t| t.tab_id)
+}
+
+/// Whether the previously active tab no longer exists.
+///
+/// Closing a client's active tab destroys that client's popups without any
+/// notification, so the Daemon uses this to know it has to reopen them.
+pub fn tab_vanished(prev_active_tab_id: Option<usize>, tabs: &[TabInfo]) -> bool {
+    match prev_active_tab_id {
+        Some(id) => !tabs.iter().any(|t| t.tab_id == id),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +111,39 @@ mod tests {
         a.position = 0;
         b.position = 5;
         assert!(!tabs_changed_visibly(&[a], &[b]));
+    }
+
+    // ---- active_tab_id / tab_vanished ----
+
+    fn tab_with_id(id: usize, active: bool) -> TabInfo {
+        let mut t = TabInfo::default();
+        t.tab_id = id;
+        t.active = active;
+        t
+    }
+
+    #[test]
+    fn active_tab_id_finds_the_active_tab() {
+        let tabs = vec![tab_with_id(3, false), tab_with_id(7, true)];
+        assert_eq!(active_tab_id(&tabs), Some(7));
+        assert_eq!(active_tab_id(&[]), None);
+    }
+
+    #[test]
+    fn tab_vanished_when_previous_active_tab_is_gone() {
+        let tabs = vec![tab_with_id(1, true)];
+        assert!(tab_vanished(Some(0), &tabs));
+    }
+
+    #[test]
+    fn tab_not_vanished_on_switch_or_reorder() {
+        // The previous tab still exists (just inactive or moved).
+        let tabs = vec![tab_with_id(1, true), tab_with_id(0, false)];
+        assert!(!tab_vanished(Some(0), &tabs));
+    }
+
+    #[test]
+    fn tab_not_vanished_without_previous_tab() {
+        assert!(!tab_vanished(None, &[tab_with_id(0, true)]));
     }
 }
