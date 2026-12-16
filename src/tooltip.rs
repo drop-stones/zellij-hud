@@ -1,7 +1,7 @@
 use zellij_tile::prelude::*;
 
 use crate::action_types::ActionType;
-use crate::keybinds::get_actions_for_mode;
+use crate::keybinds::{get_actions_for_mode, group_common_keys};
 use crate::State;
 use zellij_hud::text::visible_len;
 use zellij_hud::tooltip_layout::{
@@ -113,12 +113,13 @@ impl State {
 
         // ── Common (back/exit) keys ───────────────────────────────────────────
         if has_common {
-            let icons: Vec<&str> = ma.common.iter().map(|c| c.icon).collect();
-            let desc = &ma.common[0].description;
-            let content = format!(
-                "{key_color}{icons}{reset} {sep_color}{desc}{reset}",
-                icons = icons.join(" "),
-            );
+            let content = group_common_keys(&ma.common)
+                .iter()
+                .map(|(icons, desc)| {
+                    format!("{key_color}{}{reset} {sep_color}{desc}{reset}", icons.join(" "))
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
             let cv = visible_len(&content);
             let lpad = inner_cols.saturating_sub(cv) / 2;
             let rpad = inner_cols.saturating_sub(cv + lpad);

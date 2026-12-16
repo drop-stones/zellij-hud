@@ -8,7 +8,7 @@
 
 use zellij_tile::prelude::{InputMode, ModeInfo};
 
-use crate::keybinds::{get_actions_for_mode, ModeActions};
+use crate::keybinds::{get_actions_for_mode, group_common_keys, ModeActions};
 use crate::text::visible_len;
 
 /// Pane frame overhead: 1 top + 1 bottom border row.
@@ -54,13 +54,7 @@ pub fn tooltip_dimensions(ma: &ModeActions, border: bool) -> (usize, usize) {
     // " key  ➜ icon desc"  (leading space + key + 3 separators + desc)
     let main_width = 1 + key_width + 3 + desc_width;
 
-    let common_width = if ma.common.is_empty() {
-        0
-    } else {
-        let icons_w = ma.common.len();
-        let seps_w  = ma.common.len().saturating_sub(1);
-        icons_w + seps_w + 1 + ma.common[0].description.len()
-    };
+    let common_width = common_keys_width(ma);
 
     let content_width  = main_width.max(common_width) + 1; // +1 right margin
     let content_height = ma.actions.len() + if ma.common.is_empty() { 0 } else { 1 };
@@ -68,6 +62,17 @@ pub fn tooltip_dimensions(ma: &ModeActions, border: bool) -> (usize, usize) {
     let frame_r = if border { FRAME_ROWS } else { 0 };
     let frame_c = if border { FRAME_COLS } else { 0 };
     (content_height + frame_r, content_width + frame_c)
+}
+
+/// Visible width of the common keys row: groups of `icons desc` separated
+/// by two spaces (each icon is one cell, icons separated by a space).
+pub fn common_keys_width(ma: &ModeActions) -> usize {
+    let groups = group_common_keys(&ma.common);
+    let groups_w: usize = groups
+        .iter()
+        .map(|(icons, desc)| icons.len() * 2 - 1 + 1 + desc.len())
+        .sum();
+    groups_w + 2 * groups.len().saturating_sub(1)
 }
 
 /// Compute floating-pane (x, y, width, height) for a tooltip of the requested
@@ -290,5 +295,18 @@ mod tests {
                 "expected {mode:?} to be visible",
             );
         }
+    }
+
+    #[test]
+    fn common_keys_width_counts_each_group() {
+        let ma = ModeActions {
+            actions: vec![],
+            common: vec![
+                CommonKey { icon: "E", description: "+tab".to_string() },
+                CommonKey { icon: "R", description: "+locked".to_string() },
+            ],
+        };
+        // "E +tab" (6) + "  " (2) + "R +locked" (9)
+        assert_eq!(common_keys_width(&ma), 17);
     }
 }

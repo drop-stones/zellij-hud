@@ -213,6 +213,22 @@ fn find_navigation_keys(mode_info: &ModeInfo, base_mode: InputMode) -> HashSet<S
     result
 }
 
+/// Common keys grouped by description, in order of first appearance.
+///
+/// Usually every back key leads to the same place (`⎋ ⏎ +locked`), but in
+/// some modes they differ (rename: Esc undoes and returns to the previous
+/// mode, Enter confirms), so each description gets its own group.
+pub fn group_common_keys(common: &[CommonKey]) -> Vec<(Vec<&'static str>, &str)> {
+    let mut groups: Vec<(Vec<&'static str>, &str)> = Vec::new();
+    for key in common {
+        match groups.iter_mut().find(|(_, desc)| *desc == key.description) {
+            Some((icons, _)) => icons.push(key.icon),
+            None => groups.push((vec![key.icon], key.description.as_str())),
+        }
+    }
+    groups
+}
+
 /// Find iconifiable keys for compact bottom display.
 /// Includes both `(key, ActionType)`-shared keys and navigation back keys.
 fn find_common_keys(
@@ -525,6 +541,27 @@ mod tests {
             !result.actions.iter().any(|a| a.key.contains("ESC")),
             "Esc should be excluded from per-mode actions: {:?}",
             result.actions.iter().map(|a| &a.key).collect::<Vec<_>>(),
+        );
+    }
+
+    // ---- group_common_keys ----
+
+    fn ck(icon: &'static str, desc: &str) -> CommonKey {
+        CommonKey { icon, description: desc.to_string() }
+    }
+
+    #[test]
+    fn group_common_keys_merges_same_description() {
+        let common = vec![ck("E", "+locked"), ck("R", "+locked")];
+        assert_eq!(group_common_keys(&common), vec![(vec!["E", "R"], "+locked")]);
+    }
+
+    #[test]
+    fn group_common_keys_splits_different_descriptions() {
+        let common = vec![ck("E", "+tab"), ck("R", "+locked")];
+        assert_eq!(
+            group_common_keys(&common),
+            vec![(vec!["E"], "+tab"), (vec!["R"], "+locked")],
         );
     }
 }
