@@ -126,8 +126,7 @@ User-facing reference: the [wiki](https://github.com/drop-stones/zellij-hud/wiki
 
 ## TODO
 
-- [ ] Consider upstream proposal: expose raw `Palette` to plugins so `Styling` reverse-mapping is unnecessary
-- [ ] Tooltip multi-column layout (future: `tooltip_columns "auto"`)
+Tracked as [GitHub issues](https://github.com/drop-stones/zellij-hud/issues) (upstream proposals: #22).
 
 ## Upstream proposals (zellij)
 
